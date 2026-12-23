@@ -94,7 +94,7 @@ export function createEmptyExtractSession(initialPdfUrl = ''): ExtractSessionSta
     pdfUrl: initialPdfUrl,
     rawText: '',
     posts: [],
-    selectedPostIdx: 0,
+    selectedPostIdx: -1,
     checkedPostIndices: [],
     savedPostIndices: [],
     hasExtracted: false,
@@ -361,24 +361,25 @@ export function ExtractCircularView({
 
       const ext = json.extracted as ExtractedCircular;
       const extractedPosts = ext.additionalPosts || [];
+      const isMultiPost = extractedPosts.length > 1;
       onSessionChange((prev) => ({
         ...prev,
         posts: extractedPosts,
-        selectedPostIdx: 0,
+        selectedPostIdx: isMultiPost ? -1 : 0,
         checkedPostIndices: [],
         savedPostIndices: [],
         hasExtracted: true,
         draft: {
           ...prev.draft,
           organization: ext.organization || '',
-          postName: ext.postName || '',
+          postName: isMultiPost ? '' : ext.postName || '',
           circularRef: ext.circularRef || '',
-          grade: ext.grade || '',
-          salary: ext.salary || '',
-          vacancies: ext.vacancies || '',
+          grade: isMultiPost ? '' : ext.grade || '',
+          salary: isMultiPost ? '' : ext.salary || '',
+          vacancies: isMultiPost ? '' : ext.vacancies || '',
           startDate: ext.startDate || '',
           endDate: ext.endDate || '',
-          qualifications: ext.qualifications || '',
+          qualifications: isMultiPost ? '' : ext.qualifications || '',
           ageLimit: ext.ageLimit || '',
           applicationFee: ext.applicationFee || '',
           applyUrl: ext.applyUrl || (mode === 'url' ? pdfUrl.trim() : ''),
@@ -393,31 +394,70 @@ export function ExtractCircularView({
     }
   };
 
+  const applyPostToDraft = (
+    prevDraft: ExtractDraftState,
+    post: ExtractedPostSummary
+  ): ExtractDraftState => ({
+    ...prevDraft,
+    postName: post.postName || '',
+    grade: post.grade || '',
+    salary: post.salary || '',
+    vacancies: post.vacancies || '',
+    qualifications: post.qualifications || '',
+    applicationFee: post.applicationFee || prevDraft.applicationFee,
+  });
+
+  const clearPostFromDraft = (prevDraft: ExtractDraftState): ExtractDraftState => ({
+    ...prevDraft,
+    postName: '',
+    grade: '',
+    salary: '',
+    vacancies: '',
+    qualifications: '',
+  });
+
   const applyPostOption = (idx: number) => {
     const post = posts[idx];
     if (!post) return;
     onSessionChange((prev) => ({
       ...prev,
       selectedPostIdx: idx,
-      draft: {
-        ...prev.draft,
-        postName: post.postName || prev.draft.postName,
-        grade: post.grade || '',
-        salary: post.salary || '',
-        vacancies: post.vacancies || '',
-        qualifications: post.qualifications || prev.draft.qualifications,
-        applicationFee: post.applicationFee || prev.draft.applicationFee,
-      },
+      draft: applyPostToDraft(prev.draft, post),
     }));
   };
 
   const toggleCheckPost = (idx: number) => {
     onSessionChange((prev) => {
       const exists = prev.checkedPostIndices.includes(idx);
-      const next = exists
+      const nextChecked = exists
         ? prev.checkedPostIndices.filter((i) => i !== idx)
         : [...prev.checkedPostIndices, idx].sort((a, b) => a - b);
-      return { ...prev, checkedPostIndices: next };
+
+      if (!exists) {
+        const post = prev.posts[idx];
+        return {
+          ...prev,
+          checkedPostIndices: nextChecked,
+          selectedPostIdx: idx,
+          draft: post ? applyPostToDraft(prev.draft, post) : prev.draft,
+        };
+      }
+
+      if (prev.selectedPostIdx === idx) {
+        const fallbackIdx =
+          nextChecked.length > 0 ? nextChecked[nextChecked.length - 1] : -1;
+        const fallbackPost = fallbackIdx >= 0 ? prev.posts[fallbackIdx] : undefined;
+        return {
+          ...prev,
+          checkedPostIndices: nextChecked,
+          selectedPostIdx: fallbackIdx,
+          draft: fallbackPost
+            ? applyPostToDraft(prev.draft, fallbackPost)
+            : clearPostFromDraft(prev.draft),
+        };
+      }
+
+      return { ...prev, checkedPostIndices: nextChecked };
     });
   };
 
@@ -438,7 +478,12 @@ export function ExtractCircularView({
   };
 
   const clearCheckedPosts = () => {
-    onSessionChange((prev) => ({ ...prev, checkedPostIndices: [] }));
+    onSessionChange((prev) => ({
+      ...prev,
+      checkedPostIndices: [],
+      selectedPostIdx: -1,
+      draft: clearPostFromDraft(prev.draft),
+    }));
   };
 
   const buildJobRecord = (
@@ -536,7 +581,13 @@ export function ExtractCircularView({
     }
     setError(null);
     const record = buildJobRecord();
-    const sourceIdx = hasExtracted ? (posts.length > 0 ? selectedPostIdx : 0) : undefined;
+    const sourceIdx = hasExtracted
+      ? posts.length > 0
+        ? selectedPostIdx >= 0
+          ? selectedPostIdx
+          : undefined
+        : 0
+      : undefined;
     onRequestSave(record, sourceIdx);
   };
 
@@ -964,12 +1015,28 @@ export function ExtractCircularView({
                 Review before saving to Google Sheet
               </h3>
               <p className="text-xs text-slate-500">
-                {hasExtracted
-                  ? 'Double-check Start Date & End Date against the PDF preview before saving.'
-                  : 'Extract a circular above or enter details manually.'}
+                {posts.length > 1 && selectedPostIdx >= 0 && posts[selectedPostIdx]
+                  ? `Showing "${posts[selectedPostIdx].postName}" — verify details against the PDF preview before saving.`
+                  : posts.length > 1
+                    ? 'Select or check any position above to load its details here.'
+                    : hasExtracted
+                      ? 'Double-check Start Date & End Date against the PDF preview before saving.'
+                      : 'Extract a circular above or enter details manually.'}
               </p>
             </div>
+            {posts.length > 1 && selectedPostIdx >= 0 && posts[selectedPostIdx] && (
+              <span className="rounded-md border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-medium text-teal-800 whitespace-nowrap">
+                Selected: {selectedPostIdx + 1} / {posts.length}
+              </span>
+            )}
           </div>
+
+          {posts.length > 1 && selectedPostIdx === -1 && (
+            <div className="mt-4 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+              No position selected yet. Check or click a job title from the{' '}
+              <strong>{posts.length} extracted positions</strong> above to preview and edit its details in this form.
+            </div>
+          )}
 
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="block sm:col-span-2">
