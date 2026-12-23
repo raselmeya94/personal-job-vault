@@ -247,70 +247,92 @@ const CIRCULAR_SCHEMA = {
   properties: {
     organization: {
       type: 'string',
-      description: 'Issuing ministry, government directorate, bank, authority, or company name.',
+      description: 'Exact issuing ministry, office, directorate, bank, authority, or company name printed in the circular header (e.g. "Office under Prime Minister\'s Office" or the exact agency name printed). Do not invent an agency name if masked/generic.',
     },
     postName: {
       type: 'string',
-      description: 'Primary or first advertised job post title. If multiple posts exist, pick the most prominent one and list the rest in additionalPosts.',
+      description: 'Exact title of serial 1 (or the single advertised job post). Keep official Bangla or English post title faithfully.',
     },
     circularRef: {
       type: 'string',
-      description: 'Official circular or memo reference number, or empty string if absent.',
+      description: 'Official circular/memo/advertisement reference number (e.g. "ডিএ-১৭৪০/২৬ (১২×৮)" -> "DA-1740/26 (12x8)" or exact printed digits/ref), or empty string if absent.',
     },
     grade: {
       type: 'string',
-      description: 'Official pay grade (e.g., Grade-9, Grade-13, BPS-17, Pay Level 6), or empty string if absent.',
+      description: 'EXACT pay grade printed on the page for the primary post (e.g., "Grade-9", "Grade-13", "Grade-20", "BPS-17"). Read directly from pixels — never guess from job title.',
     },
     salary: {
       type: 'string',
-      description: 'Pay scale or monthly salary range including currency, e.g., BDT 22,000 - 53,060.',
+      description: 'EXACT pay scale / monthly salary range PRINTED IN THIS DOCUMENT for the primary post (e.g., "BDT 44,000 - 105,900"). Convert Bangla digits to ASCII. CRITICAL: Read ONLY the numbers printed in this PDF (Pay Scale 2026, 2015, etc.) — NEVER substitute memorized old Pay Scale figures!',
     },
     vacancies: {
       type: 'string',
-      description: 'Number of vacant posts for this role, e.g., 12.',
+      description: 'Exact vacancy count for the primary post in ASCII digits (convert Bangla ০-৯ -> 0-9, strip leading zeros, e.g. "১৫৮" -> "158", "০১" -> "1").',
     },
     startDate: {
       type: 'string',
-      description: 'ONLINE APPLICATION starting date in YYYY-MM-DD format (e.g. আবেদনপত্র পূরণ ও পরীক্ষার ফি জমাদান শুরুর তারিখ / Online application starts). Convert Bangla digits (০-৯) and DD/MM/YYYY dates to YYYY-MM-DD. Do NOT use the circular memo/publication date or age calculation cutoff date. Empty string if not stated.',
+      description: 'ONLINE APPLICATION starting date strictly in YYYY-MM-DD format (e.g., "অনলাইনে আবেদনপত্র দাখিল ও পরীক্ষার ফি জমাদান শুরুর তারিখ ও সময়" / "Online application starts"). Convert Bangla digits (০-৯) and DD/MM/YYYY to YYYY-MM-DD. NEVER use circular memo/publication date or age calculation cutoff date ("বয়স গণনার তারিখ"). Empty string if not printed.',
     },
     endDate: {
       type: 'string',
-      description: 'ONLINE APPLICATION closing/last date in YYYY-MM-DD format (e.g. আবেদনপত্র জমাদানের শেষ তারিখ ও সময় / Last date of online submission). Convert Bangla digits (০-৯) and DD/MM/YYYY dates to YYYY-MM-DD. Do NOT use the circular memo/publication date, age cutoff date, or exam date. Empty string if not stated.',
+      description: 'ONLINE APPLICATION FINAL submission closing date strictly in YYYY-MM-DD format (e.g., "আবেদনপত্র জমাদানের শেষ তারিখ ও সময়" / "Last date of online submission"). Convert Bangla digits (০-৯) and DD/MM/YYYY to YYYY-MM-DD. NEVER use the +72-hour post-submission fee payment deadline, age cutoff date, publication date, or exam date. Empty string if not printed.',
     },
     qualifications: {
       type: 'string',
-      description: 'Concise summary of required education, degrees, CGPA/division, skills, and experience.',
+      description: 'Complete authentic qualification requirements for the primary post: degree/subject, minimum division/CGPA, computer/typing WPM, physical height/chest, license, experience, and departmental age relaxation if applicable.',
     },
     ageLimit: {
       type: 'string',
-      description: 'Age limit and quota/relaxation details if stated, else empty string.',
+      description: 'Exact general age limit, age calculation cutoff date, and any departmental/quota relaxation printed (e.g., "18-32 years as of 2026-11-01; departmental relaxation per govt circular"). Empty string if absent.',
     },
     applicationFee: {
       type: 'string',
-      description: 'Application fee and payment method (e.g., BDT 223 via Teletalk SMS), else empty string.',
+      description: 'Exact application fee and payment method for the primary post (e.g., "BDT 200 + VAT/charge via Teletalk SMS to 16222"), mapped accurately from the circular fee clause. Empty string if absent.',
     },
     applyUrl: {
       type: 'string',
-      description: 'Official online application portal URL mentioned in the circular, else empty string.',
+      description: 'Exact official online application portal URL printed in the circular (e.g. "http://ndr.teletalk.com.bd"). Empty string if absent.',
     },
     admitCardHint: {
       type: 'string',
-      description: 'Any note about how admit cards or exam notifications will be issued, else empty string.',
+      description: 'Concise structured notes capturing ONLY authentic circular details NOT stored in other fields: exact application start/end TIME (e.g., "Starts 2026-11-03 8:00 PM; Ends 2026-11-23 8:00 PM"), 72-hour fee payment deadline if different (e.g., "Fee deadline for submitted applicants: 2026-11-26 8:00 PM"), SMS payment format/prefix (e.g., "NDR <User ID> to 16222"), and admit card/exam notice instructions.',
     },
     additionalPosts: {
       type: 'array',
-      description: 'All job posts listed in this circular when there are 2 or more positions (include the primary post too for easy selection).',
+      description: 'EVERY SINGLE job post row listed across ALL pages and ALL columns (left column AND right column!) of the circular table, strictly ordered by serial number (1, 2, 3, ..., N). Do NOT omit, merge, or summarize any row. Include post 1 here as well when there are 2 or more positions.',
       items: {
         type: 'object',
         properties: {
-          postName: { type: 'string' },
-          grade: { type: 'string' },
-          salary: { type: 'string' },
-          vacancies: { type: 'string' },
-          qualifications: { type: 'string' },
-          applicationFee: { type: 'string' },
+          serialNo: {
+            type: 'string',
+            description: 'Exact table serial number ("ক্রমিক নং") converted to ASCII digits (e.g., "1", "2", ..., "17").',
+          },
+          postName: {
+            type: 'string',
+            description: 'Exact post title printed in this table row (keep official Bangla title faithfully, or English if printed in English).',
+          },
+          grade: {
+            type: 'string',
+            description: 'EXACT printed pay grade for this row (e.g., "Grade-9", "Grade-17", "Grade-20"). Read pixel-by-pixel from THIS row.',
+          },
+          salary: {
+            type: 'string',
+            description: 'EXACT printed pay scale / salary range for THIS row converted to ASCII digits (e.g., "BDT 44,000 - 105,900"). NEVER substitute memorized 2015 Pay Scale numbers!',
+          },
+          vacancies: {
+            type: 'string',
+            description: 'EXACT vacancy count for THIS row converted to ASCII digits (strip leading zeros, e.g., "১৫৮" -> "158", "৯০" -> "90", "২৮৮" -> "288", "০১" -> "1").',
+          },
+          qualifications: {
+            type: 'string',
+            description: 'Complete authentic requirements printed ONLY in THIS row: education, subject, division/CGPA, computer/typing speed (English/Bangla WPM), shorthand/Morse speed, height/chest measurements, driving/motorcycle license, work experience, and row-specific departmental age relaxation.',
+          },
+          applicationFee: {
+            type: 'string',
+            description: 'EXACT fee applicable to THIS row\'s serialNo according to the circular\'s fee clause (e.g., if serial 1-4 is BDT 200, serial 5-13 is BDT 100, serial 14-17 is BDT 50, map the matching tier + payment method to each row individually).',
+          },
         },
-        required: ['postName', 'grade', 'salary', 'vacancies', 'qualifications', 'applicationFee'],
+        required: ['serialNo', 'postName', 'grade', 'salary', 'vacancies', 'qualifications', 'applicationFee'],
       },
     },
   },
@@ -436,35 +458,100 @@ function normalizeIsoDate(raw: unknown): string {
   return sanitizeString(raw);
 }
 
+function normalizeSerialNo(raw: unknown): string {
+  const ascii = toAsciiDigits(sanitizeString(raw)).replace(/[^\d]/g, '');
+  if (!ascii) return '';
+  return String(Number(ascii));
+}
+
+function normalizeVacancies(raw: unknown): string {
+  const ascii = toAsciiDigits(sanitizeString(raw));
+  if (!ascii) return '';
+  const digits = ascii.match(/\d+/);
+  if (!digits) return ascii;
+  return String(Number(digits[0]));
+}
+
+function normalizeGrade(raw: unknown): string {
+  const ascii = toAsciiDigits(sanitizeString(raw)).replace(/\s+/g, ' ').trim();
+  if (!ascii) return '';
+  const match = ascii.match(/(?:গ্রেড|grade)\s*[-:.]?\s*(\d{1,2})/i);
+  if (match) return `Grade-${Number(match[1])}`;
+  return ascii;
+}
+
+function formatNumberWithCommas(digits: string): string {
+  const num = Number(digits.replace(/,/g, ''));
+  if (!Number.isFinite(num) || num <= 0) return digits;
+  return num.toLocaleString('en-US');
+}
+
+function normalizeSalary(raw: unknown): string {
+  const ascii = toAsciiDigits(sanitizeString(raw))
+    .replace(/\/-/g, '')
+    .replace(/[–—]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!ascii) return '';
+
+  // Match explicit pay scale range like "44000-105900" or "BDT 22,000 - 53,060"
+  const rangeMatch = ascii.match(/(\d[\d,]{3,7})\s*-\s*(\d[\d,]{3,7})/);
+  if (rangeMatch) {
+    const low = formatNumberWithCommas(rangeMatch[1]);
+    const high = formatNumberWithCommas(rangeMatch[2]);
+    if (/\b(?:USD|EUR|GBP|INR)\b/i.test(ascii)) {
+      return ascii;
+    }
+    return `BDT ${low} - ${high}`;
+  }
+
+  return ascii;
+}
+
+function normalizeFeeText(raw: unknown): string {
+  return toAsciiDigits(sanitizeString(raw)).replace(/\/-/g, '').replace(/\s+/g, ' ').trim();
+}
+
 function normalizeExtractedResult(raw: any, fallbackUrl: string) {
-  const additionalPosts = Array.isArray(raw?.additionalPosts)
+  const mappedPosts = Array.isArray(raw?.additionalPosts)
     ? raw.additionalPosts
         .filter((p: any) => p && typeof p.postName === 'string' && p.postName.trim())
-        .slice(0, 40)
+        .slice(0, 80)
         .map((p: any) => ({
+          serialNo: normalizeSerialNo(p.serialNo),
           postName: sanitizeString(p.postName),
-          grade: sanitizeString(p.grade),
-          salary: sanitizeString(p.salary),
-          vacancies: sanitizeString(p.vacancies),
+          grade: normalizeGrade(p.grade),
+          salary: normalizeSalary(p.salary),
+          vacancies: normalizeVacancies(p.vacancies),
           qualifications: sanitizeString(p.qualifications),
-          applicationFee: sanitizeString(p.applicationFee),
+          applicationFee: normalizeFeeText(p.applicationFee),
         }))
     : [];
+
+  // Keep rows in strict table serial order when serial numbers are provided
+  const hasAnySerial = mappedPosts.some((p: any) => p.serialNo);
+  const additionalPosts = hasAnySerial
+    ? [...mappedPosts].sort((a: any, b: any) => {
+        const na = Number(a.serialNo) || Number.MAX_SAFE_INTEGER;
+        const nb = Number(b.serialNo) || Number.MAX_SAFE_INTEGER;
+        return na - nb;
+      })
+    : mappedPosts;
 
   return {
     organization: sanitizeString(raw?.organization),
     postName: sanitizeString(raw?.postName),
-    circularRef: sanitizeString(raw?.circularRef),
-    grade: sanitizeString(raw?.grade),
-    salary: sanitizeString(raw?.salary),
-    vacancies: sanitizeString(raw?.vacancies),
+    circularRef: toAsciiDigits(sanitizeString(raw?.circularRef)),
+    grade: normalizeGrade(raw?.grade),
+    salary: normalizeSalary(raw?.salary),
+    vacancies: normalizeVacancies(raw?.vacancies),
     startDate: normalizeIsoDate(raw?.startDate),
     endDate: normalizeIsoDate(raw?.endDate),
     qualifications: sanitizeString(raw?.qualifications),
-    ageLimit: sanitizeString(raw?.ageLimit),
-    applicationFee: sanitizeString(raw?.applicationFee),
+    ageLimit: toAsciiDigits(sanitizeString(raw?.ageLimit)),
+    applicationFee: normalizeFeeText(raw?.applicationFee),
     applyUrl: sanitizeString(raw?.applyUrl) || fallbackUrl,
-    admitCardHint: sanitizeString(raw?.admitCardHint),
+    admitCardHint: toAsciiDigits(sanitizeString(raw?.admitCardHint)),
     additionalPosts,
   };
 }
@@ -527,19 +614,45 @@ async function startServer() {
       const { pdfBase64, mimeType, pdfUrl, rawText, sourceUrl } = req.body ?? {};
       const cleanedSourceUrl = typeof sourceUrl === 'string' && /^https?:\/\//i.test(sourceUrl.trim()) ? sourceUrl.trim() : '';
 
-      const instructionPrompt =
-        'Extract all job circular details accurately from the attached circular (PDF, image, or text). ' +
-        'Translate Bangla or non-English headings/values into clear, concise English while keeping proper names, official post titles, circular numbers, currency figures, and URLs intact. ' +
-        'CRITICAL DATE RULES: Look carefully at EVERY page (especially bottom instruction sections and tables) for the ONLINE APPLICATION window: ' +
-        '(1) startDate = when online application submission starts (e.g., "আবেদনপত্র পূরণ ও পরীক্ষার ফি জমাদান শুরুর তারিখ ও সময়", "Online application starts", "Starting Date"). ' +
-        '(2) endDate = the final deadline for submitting the online application (e.g., "আবেদনপত্র জমাদানের শেষ তারিখ ও সময়", "Last date of submission", "Closing Date"). ' +
-        'NEVER confuse startDate/endDate with the circular memo/publication date at the top, the age-calculation cutoff date ("বয়স গণনার তারিখ"), or exam dates. ' +
-        'Convert ALL Bangla digits (০-৯) and DD/MM/YYYY or DD.MM.YYYY or month-name dates strictly into YYYY-MM-DD format (e.g., "১৫/০১/২০২৬" -> "2026-01-15"). ' +
-        'If multiple job posts appear in the same circular table, put the first/main post in the top-level fields and include EVERY advertised post inside additionalPosts. ' +
-        'Leave fields as empty strings if not stated—never invent or guess dates, salaries, or URLs.';
+      const systemInstruction = `You are a high-precision OCR and structured data extraction specialist for Bangladesh government (Teletalk, PSC, Ministries, Directorates, Armed Forces, Banks) and private recruitment circulars (Bangla & English, including multi-column scanned PDFs).
 
-      const systemInstruction =
-        'You are a careful document reader specializing in Bangladesh government (Teletalk, PSC, ministries, banks) and private job recruitment circulars. Pay extra attention to Bangla numerals, DD/MM/YYYY dates, and multi-page application schedules. Return only factual fields present in the source document.';
+ABSOLUTE AUTHENTICITY & ZERO-HALLUCINATION RULES:
+1. READ ONLY WHAT IS VISUALLY PRINTED IN THIS DOCUMENT. NEVER substitute memorized knowledge from older pay scales! For example, Bangladesh Pay Scale 2026 uses MUCH higher salaries (e.g., Grade-9 can be 44,000-105,900, Grade-10 can be 32,000-77,300, Grade-20 can be 20,000-48,400) than the old Pay Scale 2015 (22,000-53,060 / 16,000-38,600 / 8,250-20,010). ALWAYS copy the exact printed salary digits pixel-by-pixel from the PDF.
+2. SCAN EVERY COLUMN AND EVERY PAGE COMPLETELY. Newspaper/government circulars often use 2-column or multi-column tables (e.g., serial 1-11 in the left column, serial 12-17 in the right column, conditions/terms below the right column). Walk through EVERY serial number from 1 up to the highest serial number N without skipping, merging, or summarizing any row.
+3. BANGLA NUMERAL PRECISION (০-৯ -> 0-9): Carefully distinguish visually similar Bangla digits in small print:
+   - ০ (0) vs ৪ (4) vs ৮ (8) vs ৬ (6)
+   - ১ (1) vs ২ (2) vs ৭ (7) vs ৯ (9)
+   - ৩ (3) vs ৫ (5) vs ৬ (6) vs ৮ (8)
+   Verify EVERY digit of: serialNo, grade, salary scale, vacancies, dates, circular memo number, fee amounts, age limit, and SMS shortcodes. Convert numeric fields (vacancies, grade number, salary figures, dates, fees, serialNo) to standard ASCII digits (0-9).
+4. POST-SPECIFIC FAITHFULNESS: Each row in additionalPosts must contain ONLY the data belonging to that exact serial number (ক্রমিক নং):
+   - Keep the official post title intact (e.g. exact Bangla title as printed, without inventing translations that change meaning).
+   - Format grade as "Grade-X" matching the printed grade number.
+   - Format salary as "BDT MIN - MAX" using the EXACT printed scale digits (never drop or invent a digit).
+   - Include ALL qualifications specific to that row: degree & subject, division/CGPA, computer literacy, English/Bangla typing/shorthand/Morse WPM, physical height & chest measurements, driving/motorcycle license requirements, required years of experience, and row-specific departmental age relaxation.
+5. SERIAL-RANGE APPLICATION FEE MAPPING: In the Terms/Conditions section ("শর্তাবলী"), fees are often defined by serial number ranges (e.g., serial 1-4: BDT 200 + VAT/charge; serial 5-13: BDT 100 + VAT/charge; serial 14-17: BDT 50 + VAT/charge via Teletalk SMS to 16222). Compute and write the EXACT matching fee + payment method onto EVERY individual post inside additionalPosts based on its serialNo.
+6. STRICT DATE & TIME DISAMBIGUATION:
+   - startDate (YYYY-MM-DD): ONLY the ONLINE APPLICATION submission start date ("আবেদনপত্র দাখিল ও পরীক্ষার ফি জমাদান শুরুর তারিখ").
+   - endDate (YYYY-MM-DD): ONLY the ONLINE APPLICATION final submission deadline ("আবেদনপত্র জমাদানের শেষ তারিখ").
+   - NEVER use: circular memo/publication date, age-calculation cutoff date ("বয়স গণনার তারিখ"), Finance Ministry circular reference dates, exam date, OR the post-submission +72-hour fee payment deadline as startDate/endDate!
+   - Put exact start/end times (e.g., 8:00 PM), the separate 72-hour fee payment deadline, Teletalk SMS syntax/prefix, and admit card note inside admitCardHint.
+7. EMPTY OVER GUESSED: If any field is genuinely unreadable or absent from the document, return an empty string "". Never fabricate URLs, grades, dates, salaries, or counts.
+
+MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
+- Does additionalPosts.length equal the highest serial number printed in the circular table (no missing rows between 1 and N)?
+- Are serialNo values strictly sequential (1, 2, ..., N)?
+- Did you read EVERY grade and salary directly from the printed PDF instead of recalling Pay Scale 2015?
+- Does every post's applicationFee match the circular's serial-range fee clause?
+- Are startDate and endDate strictly DD/MM/YYYY -> YYYY-MM-DD from the online application schedule (not age cutoff or +72h fee deadline), with startDate <= endDate?`;
+
+      const instructionPrompt =
+        'Extract ALL job circular details faithfully and completely from the attached recruitment circular. ' +
+        'Check EVERY page and EVERY column (both left and right table columns + bottom terms/conditions). ' +
+        'Read all Bangla digits (০-৯) carefully pixel-by-pixel and convert numbers (serialNo, vacancies, grade, salary, fees, dates) to ASCII digits (0-9). ' +
+        'CRITICAL: Do NOT substitute memorized old 2015 Pay Scale salaries—use ONLY the exact pay scale numbers printed inside this document (e.g. Pay Scale 2026 if printed). ' +
+        'Map the serial-range application fee ("ক্রমিক নং X হতে Y") individually onto every matching post in additionalPosts. ' +
+        'Keep each post\'s exact official title, grade, salary, vacancy count, and complete row-specific qualifications (education, typing/shorthand/Morse WPM, height/chest, license, experience, departmental age relaxation). ' +
+        'Double-check startDate and endDate from the online application schedule only (never age cutoff date, publication/memo date, or +72-hour fee window), and put exact times, +72h fee deadline, SMS instructions, and admit card notes into admitCardHint. ' +
+        'List EVERY single advertised post (serial 1 through N) in additionalPosts in ascending serialNo order without skipping a single row.';
 
       const inputParts: any[] = [];
       let fallbackUrl = cleanedSourceUrl;
@@ -586,13 +699,19 @@ async function startServer() {
       }
 
       const primaryModel = (process.env.GEMINI_MODEL || '').trim() || 'gemini-helium';
-      const fallbackModels = Array.from(new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-helium']));
+      const fallbackModels = Array.from(
+        new Set([primaryModel, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'])
+      );
 
       let interaction: any = null;
       let lastErr: any = null;
 
       for (const candidateModel of fallbackModels) {
         try {
+          const thinkingLevel =
+            candidateModel === 'gemini-helium' || candidateModel === 'gemini-4-hydrogen'
+              ? 'high'
+              : 'medium';
           interaction = await ai.interactions.create({
             model: candidateModel,
             input: inputParts,
@@ -603,7 +722,7 @@ async function startServer() {
               schema: CIRCULAR_SCHEMA,
             },
             generation_config: {
-              thinking_level: candidateModel === 'gemini-helium' ? 'medium' : 'low',
+              thinking_level: thinkingLevel,
             },
             store: false,
           });
@@ -616,14 +735,16 @@ async function startServer() {
           const isRetryableQuota =
             status === 429 ||
             status === 503 ||
+            status === 404 ||
             errMsg.includes('quota') ||
             errMsg.includes('rate limit') ||
             errMsg.includes('resource_exhausted') ||
-            errMsg.includes('overloaded');
-          if (!isRetryableQuota) {
+            errMsg.includes('overloaded') ||
+            errMsg.includes('not found');
+          if (!isRetryableQuota || candidateModel === fallbackModels[fallbackModels.length - 1]) {
             throw modelErr;
           }
-          // Continue to next lighter fallback model
+          // Continue to next free fallback model
         }
       }
 
@@ -637,11 +758,16 @@ async function startServer() {
         return;
       }
 
+      const unfenced = outputText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
       let parsed: any;
       try {
-        parsed = JSON.parse(outputText);
+        parsed = JSON.parse(unfenced);
       } catch {
-        const jsonMatch = outputText.match(/\{[\s\S]*\}/);
+        const jsonMatch = unfenced.match(/\{[\s\S]*\}/);
         if (!jsonMatch) {
           res.status(502).json({ error: 'The extractor returned an unreadable response. Please retry.' });
           return;

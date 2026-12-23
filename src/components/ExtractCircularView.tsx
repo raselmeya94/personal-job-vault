@@ -969,6 +969,11 @@ export function ExtractCircularView({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <p className="truncate text-xs font-semibold text-slate-900">
+                          {post.serialNo ? (
+                            <span className="mr-1.5 font-mono text-[11px] font-medium text-slate-400 font-tabular">
+                              #{post.serialNo}
+                            </span>
+                          ) : null}
                           {post.postName}
                         </p>
                         {isSaved ? (
@@ -986,7 +991,9 @@ export function ExtractCircularView({
                         {[
                           post.grade,
                           post.salary,
-                          post.vacancies ? `${post.vacancies} posts` : '',
+                          post.vacancies
+                            ? `${post.vacancies} ${post.vacancies === '1' ? 'post' : 'posts'}`
+                            : '',
                         ]
                           .filter(Boolean)
                           .join(' · ') || 'Details loaded'}

@@ -34,6 +34,7 @@ export interface JobRecord {
 }
 
 export interface ExtractedPostSummary {
+  serialNo?: string;
   postName: string;
   grade: string;
   salary: string;
