@@ -458,22 +458,53 @@ async function startServer() {
         return;
       }
 
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: inputParts,
-        system_instruction: systemInstruction,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: CIRCULAR_SCHEMA,
-        },
-        generation_config: {
-          thinking_level: 'low',
-        },
-        store: false,
-      });
+      const primaryModel = (process.env.GEMINI_MODEL || '').trim() || 'gemini-helium';
+      const fallbackModels = Array.from(new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-helium']));
 
-      const outputText = interaction.output_text?.trim();
+      let interaction: any = null;
+      let lastErr: any = null;
+
+      for (const candidateModel of fallbackModels) {
+        try {
+          interaction = await ai.interactions.create({
+            model: candidateModel,
+            input: inputParts,
+            system_instruction: systemInstruction,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: CIRCULAR_SCHEMA,
+            },
+            generation_config: {
+              thinking_level: 'low',
+            },
+            store: false,
+          });
+          lastErr = null;
+          break;
+        } catch (modelErr: any) {
+          lastErr = modelErr;
+          const status = Number(modelErr?.status) || 0;
+          const errMsg = String(modelErr?.message || '').toLowerCase();
+          const isRetryableQuota =
+            status === 429 ||
+            status === 503 ||
+            errMsg.includes('quota') ||
+            errMsg.includes('rate limit') ||
+            errMsg.includes('resource_exhausted') ||
+            errMsg.includes('overloaded');
+          if (!isRetryableQuota) {
+            throw modelErr;
+          }
+          // Continue to next lighter fallback model
+        }
+      }
+
+      if (!interaction && lastErr) {
+        throw lastErr;
+      }
+
+      const outputText = interaction?.output_text?.trim();
       if (!outputText) {
         res.status(502).json({ error: 'Could not extract fields from that circular. Please try another copy or paste the text.' });
         return;
@@ -501,7 +532,9 @@ async function startServer() {
         return;
       }
       if (status === 429) {
-        res.status(429).json({ error: 'Extraction quota reached temporarily. Please wait a moment and retry.' });
+        res.status(429).json({
+          error: 'Free Gemini quota limit reached on both primary and fallback models. Wait a minute, paste shorter text, or add the job details manually.',
+        });
         return;
       }
       res.status(status >= 400 && status < 600 ? status : 500).json({ error: msg });
