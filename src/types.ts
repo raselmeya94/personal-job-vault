@@ -60,6 +60,28 @@ export interface ExtractedCircular {
   additionalPosts: ExtractedPostSummary[];
 }
 
+export type ApplicantDocumentType =
+  | 'applicant_unpaid'
+  | 'applicant_paid'
+  | 'admit_card'
+  | 'unknown';
+
+export interface ExtractedApplicantCopy {
+  documentType: ApplicantDocumentType;
+  organization: string;
+  postName: string;
+  postNameEnglish: string;
+  postNameBangla: string;
+  circularRef: string;
+  userId: string;
+  paymentStatus: 'Unpaid' | 'Pending' | 'Paid' | 'Unknown';
+  appliedAt: string;
+  feeDeadline: string;
+  paymentInstruction: string;
+  examDateHint: string;
+  applicantName: string;
+}
+
 export interface AutofillProfile {
   fullName: string;
   fatherName: string;

@@ -794,6 +794,266 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
     }
   });
 
+  const APPLICANT_COPY_SCHEMA = {
+    type: 'object',
+    properties: {
+      documentType: {
+        type: 'string',
+        enum: ['applicant_unpaid', 'applicant_paid', 'admit_card', 'unknown'],
+        description: 'Classify the uploaded PDF: "applicant_unpaid" if header/badge shows Applicant\'s Copy [UNPAID] or asks to pay fee via SMS, "applicant_paid" if [PAID], "admit_card" if Admit Card / Entrance Card, else "unknown".',
+      },
+      organization: {
+        type: 'string',
+        description: 'Issuing ministry/office/directorate/bank/authority name printed in the header.',
+      },
+      postName: {
+        type: 'string',
+        description: 'Exact "Name of the Post" printed in the document (e.g., "Computer Operator [কম্পিউটার অপারেটর]").',
+      },
+      postNameEnglish: {
+        type: 'string',
+        description: 'English portion of the post name only (e.g., "Computer Operator"), else empty string.',
+      },
+      postNameBangla: {
+        type: 'string',
+        description: 'Bangla portion of the post name only (e.g., "কম্পিউটার অপারেটর"), else empty string.',
+      },
+      circularRef: {
+        type: 'string',
+        description: 'Ref. No. / Memo / Dated line printed on the applicant copy or admit card, else empty string.',
+      },
+      userId: {
+        type: 'string',
+        description: 'Exact Applicant User ID (e.g., "ZKGW2VDL") printed in Basic Information or SMS payment instructions.',
+      },
+      paymentStatus: {
+        type: 'string',
+        enum: ['Unpaid', 'Pending', 'Paid', 'Unknown'],
+        description: '"Unpaid" for [UNPAID] copy awaiting payment, "Paid" for [PAID] copy or Admit Card, else "Unknown".',
+      },
+      appliedAt: {
+        type: 'string',
+        description: 'Submission or PDF generation/download timestamp printed at the bottom/header (e.g., "Download on: 23/12/2026 15:09:48" -> "2026-12-23T15:09:48+06:00"). Always convert DD/MM/YYYY to YYYY-MM-DD and Bangla digits to ASCII.',
+      },
+      feeDeadline: {
+        type: 'string',
+        description: 'Exact 72-hour fee payment deadline printed near the SMS instructions (e.g., "2026-12-26 15:09:48"), else empty string.',
+      },
+      paymentInstruction: {
+        type: 'string',
+        description: 'Concise SMS payment instruction with exact prefix, User ID, and shortcode (e.g., "1st SMS: NDR ZKGW2VDL to 16222; 2nd SMS: NDR YES <PIN> to 16222"), else empty string.',
+      },
+      examDateHint: {
+        type: 'string',
+        description: 'For an Admit Card: exam date, time, center, and roll number. Empty string for Applicant Copies.',
+      },
+      applicantName: {
+        type: 'string',
+        description: 'Applicant full name printed on the document, else empty string.',
+      },
+    },
+    required: [
+      'documentType',
+      'organization',
+      'postName',
+      'postNameEnglish',
+      'postNameBangla',
+      'circularRef',
+      'userId',
+      'paymentStatus',
+      'appliedAt',
+      'feeDeadline',
+      'paymentInstruction',
+      'examDateHint',
+      'applicantName',
+    ],
+  };
+
+  function normalizeBstTimestamp(raw: unknown): string {
+    const cleaned = toAsciiDigits(sanitizeString(raw)).replace(/\s+/g, ' ').trim();
+    if (!cleaned) return '';
+
+    // Already ISO-ish with optional offset
+    const isoFull = cleaned.match(
+      /(\d{4})-(\d{2})-(\d{2})[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?/
+    );
+    if (isoFull) {
+      const [, y, m, d, hh, mm, ss = '00', tz] = isoFull;
+      if (isValidYmd(Number(y), Number(m), Number(d))) {
+        const offset = tz || '+06:00';
+        return `${y}-${m}-${d}T${pad2(Number(hh))}:${mm}:${ss}${offset}`;
+      }
+    }
+
+    // DD/MM/YYYY HH:mm:ss (Teletalk footer: "Download on: 23/12/2026 15:09:48")
+    const dmyTime = cleaned.match(
+      /(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/
+    );
+    if (dmyTime) {
+      const first = Number(dmyTime[1]);
+      const second = Number(dmyTime[2]);
+      const year = Number(dmyTime[3]);
+      const hh = Number(dmyTime[4]);
+      const mm = dmyTime[5];
+      const ss = dmyTime[6] || '00';
+      if (isValidYmd(year, second, first)) {
+        return `${year}-${pad2(second)}-${pad2(first)}T${pad2(hh)}:${mm}:${ss}+06:00`;
+      }
+      if (isValidYmd(year, first, second)) {
+        return `${year}-${pad2(first)}-${pad2(second)}T${pad2(hh)}:${mm}:${ss}+06:00`;
+      }
+    }
+
+    return normalizeIsoDate(cleaned);
+  }
+
+  app.post('/api/extract-applicant-copy', verifyBearerToken, async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'Gemini API key is not configured.' });
+      return;
+    }
+
+    try {
+      const { pdfBase64, mimeType } = req.body ?? {};
+      if (typeof pdfBase64 !== 'string' || !pdfBase64.trim()) {
+        res.status(400).json({ error: 'Please upload an Applicant Copy or Admit Card PDF/image.' });
+        return;
+      }
+
+      const normalizedMime = typeof mimeType === 'string' ? mimeType.toLowerCase().trim() : 'application/pdf';
+      const effectiveMime = normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime;
+      if (!ALLOWED_MIME_TYPES.has(effectiveMime)) {
+        res.status(400).json({ error: 'Please upload a PDF, PNG, JPG, or WEBP file.' });
+        return;
+      }
+
+      const strippedBase64 = pdfBase64.replace(/^data:[^;]+;base64,/, '');
+      const approxBytes = Math.ceil((strippedBase64.length * 3) / 4);
+      if (approxBytes > MAX_PDF_BYTES) {
+        res.status(400).json({ error: 'Uploaded file is too large. Maximum size is 14 MB.' });
+        return;
+      }
+
+      const systemInstruction =
+        'You are a precision document reader for Bangladesh government Teletalk & bank job Applicant Copies ([UNPAID] or [PAID]) and Admit Cards. ' +
+        'Extract ONLY exact factual values visibly printed in the document. ' +
+        'Always read the exact User ID letter-by-letter (e.g., ZKGW2VDL), the exact post name (splitting English and Bangla parts when both appear), ' +
+        'the payment badge ([UNPAID] vs [PAID] vs Admit Card), the exact Download/Submission timestamp (convert DD/MM/YYYY HH:mm:ss to ISO with +06:00 BST timezone), ' +
+        'the 72-hour fee payment deadline, and the SMS payment instruction. Convert Bangla digits (০-৯) to ASCII (0-9). Leave absent fields empty.';
+
+      const inputParts: any[] = [
+        {
+          type: effectiveMime === 'application/pdf' ? 'document' : 'image',
+          mime_type: effectiveMime,
+          data: strippedBase64,
+        },
+        {
+          type: 'text',
+          text: 'Read this Applicant Copy or Admit Card carefully and extract documentType, organization, postName, postNameEnglish, postNameBangla, circularRef, userId, paymentStatus, appliedAt, feeDeadline, paymentInstruction, examDateHint, and applicantName.',
+        },
+      ];
+
+      const primaryModel = (process.env.GEMINI_MODEL || '').trim() || 'gemini-helium';
+      const fallbackModels = Array.from(
+        new Set([primaryModel, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'])
+      );
+
+      let interaction: any = null;
+      let lastErr: any = null;
+
+      for (const candidateModel of fallbackModels) {
+        try {
+          interaction = await ai.interactions.create({
+            model: candidateModel,
+            input: inputParts,
+            system_instruction: systemInstruction,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: APPLICANT_COPY_SCHEMA,
+            },
+            generation_config: {
+              thinking_level: 'medium',
+            },
+            store: false,
+          });
+          lastErr = null;
+          break;
+        } catch (modelErr: any) {
+          lastErr = modelErr;
+          const status = Number(modelErr?.status) || 0;
+          const errMsg = String(modelErr?.message || '').toLowerCase();
+          const retryable =
+            status === 429 ||
+            status === 503 ||
+            status === 404 ||
+            errMsg.includes('quota') ||
+            errMsg.includes('rate limit') ||
+            errMsg.includes('resource_exhausted') ||
+            errMsg.includes('overloaded') ||
+            errMsg.includes('not found');
+          if (!retryable || candidateModel === fallbackModels[fallbackModels.length - 1]) {
+            throw modelErr;
+          }
+        }
+      }
+
+      if (!interaction && lastErr) throw lastErr;
+
+      const outputText = interaction?.output_text?.trim();
+      if (!outputText) {
+        res.status(502).json({ error: 'Could not read details from that document. You can still select the job manually.' });
+        return;
+      }
+
+      const unfenced = outputText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      let parsed: any;
+      try {
+        parsed = JSON.parse(unfenced);
+      } catch {
+        const jsonMatch = unfenced.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) {
+          res.status(502).json({ error: 'The document reader returned an unreadable response. Please retry.' });
+          return;
+        }
+        parsed = JSON.parse(jsonMatch[0]);
+      }
+
+      const docType = ['applicant_unpaid', 'applicant_paid', 'admit_card'].includes(parsed?.documentType)
+        ? parsed.documentType
+        : 'unknown';
+      const payStatus = ['Unpaid', 'Pending', 'Paid'].includes(parsed?.paymentStatus)
+        ? parsed.paymentStatus
+        : 'Unknown';
+
+      res.json({
+        extracted: {
+          documentType: docType,
+          organization: sanitizeString(parsed?.organization),
+          postName: sanitizeString(parsed?.postName),
+          postNameEnglish: sanitizeString(parsed?.postNameEnglish),
+          postNameBangla: sanitizeString(parsed?.postNameBangla),
+          circularRef: toAsciiDigits(sanitizeString(parsed?.circularRef)),
+          userId: toAsciiDigits(sanitizeString(parsed?.userId)).toUpperCase(),
+          paymentStatus: payStatus,
+          appliedAt: normalizeBstTimestamp(parsed?.appliedAt),
+          feeDeadline: toAsciiDigits(sanitizeString(parsed?.feeDeadline)),
+          paymentInstruction: toAsciiDigits(sanitizeString(parsed?.paymentInstruction)),
+          examDateHint: toAsciiDigits(sanitizeString(parsed?.examDateHint)),
+          applicantName: sanitizeString(parsed?.applicantName),
+        },
+      });
+    } catch (err: any) {
+      const msg = typeof err?.message === 'string' ? err.message : 'Failed to read Applicant Copy.';
+      const status = err?.status || 500;
+      if (status === 429) {
+        res.status(429).json({ error: 'Gemini quota limit reached. Wait a moment or update manually.' });
+        return;
+      }
+      res.status(status >= 400 && status < 600 ? status : 500).json({ error: msg });
+    }
+  });
+
   // Mount Vite in development, serve static dist in production
   const isProduction = process.env.NODE_ENV === 'production';
   if (!isProduction) {

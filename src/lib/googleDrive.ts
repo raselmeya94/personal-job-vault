@@ -1,0 +1,249 @@
+import { WorkspaceApiError } from './googleSheets';
+
+const DRIVE_API = 'https://www.googleapis.com/drive/v3';
+const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
+const ROOT_FOLDER_NAME = 'JobVault Documents';
+
+export interface DriveUploadResult {
+  fileId: string;
+  fileName: string;
+  fileUrl: string;
+  folderId: string;
+  folderName: string;
+  folderUrl: string;
+}
+
+export interface ParsedDriveLink {
+  label: string;
+  url: string;
+  kind: 'folder' | 'unpaid' | 'paid' | 'admit' | 'file';
+}
+
+function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+export function sanitizeDriveFolderName(title: string): string {
+  const cleaned = title
+    .replace(/[/\\:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return cleaned || 'Job Application';
+}
+
+export function sanitizeDriveFileName(name: string): string {
+  const cleaned = name
+    .replace(/[/\\:*?"<>|]/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .trim()
+    .slice(0, 120);
+  return cleaned || 'document.pdf';
+}
+
+async function driveJsonFetch(
+  url: string,
+  token: string,
+  init: RequestInit = {}
+): Promise<any> {
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  if (init.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(url, { ...init, headers });
+  if (res.status === 401) {
+    throw new WorkspaceApiError(
+      'Your Google session expired. Please sign in again.',
+      401
+    );
+  }
+  if (!res.ok) {
+    let message = `Google Drive request failed (${res.status}).`;
+    try {
+      const json = await res.json();
+      if (json?.error?.message) message = json.error.message;
+    } catch {
+      // ignore parse errors
+    }
+    throw new WorkspaceApiError(message, res.status);
+  }
+  return res.json();
+}
+
+async function findOrCreateFolder(
+  token: string,
+  folderName: string,
+  parentId?: string
+): Promise<{ id: string; name: string; url: string }> {
+  const escaped = escapeDriveQueryValue(folderName);
+  const parentFilter = parentId ? ` and '${escapeDriveQueryValue(parentId)}' in parents` : '';
+  const query = `mimeType = 'application/vnd.google-apps.folder' and name = '${escaped}' and trashed = false${parentFilter}`;
+
+  const searchUrl =
+    `${DRIVE_API}/files?q=${encodeURIComponent(query)}` +
+    `&fields=${encodeURIComponent('files(id,name,webViewLink)')}&pageSize=5`;
+  const existing = await driveJsonFetch(searchUrl, token);
+  const first = Array.isArray(existing?.files) ? existing.files[0] : null;
+  if (first?.id) {
+    return {
+      id: first.id,
+      name: first.name || folderName,
+      url: first.webViewLink || `https://drive.google.com/drive/folders/${first.id}`,
+    };
+  }
+
+  const metadata: Record<string, any> = {
+    name: folderName,
+    mimeType: 'application/vnd.google-apps.folder',
+  };
+  if (parentId) {
+    metadata.parents = [parentId];
+  }
+
+  const created = await driveJsonFetch(
+    `${DRIVE_API}/files?fields=${encodeURIComponent('id,name,webViewLink')}`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify(metadata),
+    }
+  );
+
+  return {
+    id: created.id,
+    name: created.name || folderName,
+    url: created.webViewLink || `https://drive.google.com/drive/folders/${created.id}`,
+  };
+}
+
+export async function uploadJobDocumentToDrive(
+  token: string,
+  jobTitle: string,
+  file: File,
+  desiredFileName: string
+): Promise<DriveUploadResult> {
+  const rootFolder = await findOrCreateFolder(token, ROOT_FOLDER_NAME);
+  const safeJobFolderName = sanitizeDriveFolderName(jobTitle);
+  const jobFolder = await findOrCreateFolder(token, safeJobFolderName, rootFolder.id);
+  const safeFileName = sanitizeDriveFileName(desiredFileName);
+
+  const metadata = {
+    name: safeFileName,
+    parents: [jobFolder.id],
+  };
+
+  const form = new FormData();
+  form.append(
+    'metadata',
+    new Blob([JSON.stringify(metadata)], { type: 'application/json' })
+  );
+  form.append('file', file, safeFileName);
+
+  const uploadUrl = `${DRIVE_UPLOAD_API}?uploadType=multipart&fields=${encodeURIComponent(
+    'id,name,webViewLink,mimeType'
+  )}`;
+
+  const res = await fetch(uploadUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: form,
+  });
+
+  if (res.status === 401) {
+    throw new WorkspaceApiError(
+      'Your Google session expired. Please sign in again.',
+      401
+    );
+  }
+  if (!res.ok) {
+    let message = `Could not upload file to Google Drive (${res.status}).`;
+    try {
+      const json = await res.json();
+      if (json?.error?.message) message = json.error.message;
+    } catch {
+      // ignore parse errors
+    }
+    throw new WorkspaceApiError(message, res.status);
+  }
+
+  const uploaded = await res.json();
+  return {
+    fileId: uploaded.id,
+    fileName: uploaded.name || safeFileName,
+    fileUrl: uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`,
+    folderId: jobFolder.id,
+    folderName: jobFolder.name,
+    folderUrl: jobFolder.url,
+  };
+}
+
+function isSafeDriveUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'drive.google.com' || parsed.hostname.endsWith('.google.com'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function parseDriveLinksFromNotes(notes: string): ParsedDriveLink[] {
+  if (!notes) return [];
+  const results: ParsedDriveLink[] = [];
+  const seen = new Set<string>();
+
+  const lines = notes.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const urlMatch = line.match(/https:\/\/drive\.google\.com\/[^\s]+/i);
+    if (!urlMatch) continue;
+    const url = urlMatch[0].replace(/[),.;]+$/, '');
+    if (!isSafeDriveUrl(url) || seen.has(url)) continue;
+    seen.add(url);
+
+    const lower = line.toLowerCase();
+    if (lower.startsWith('drive folder:') || url.includes('/folders/')) {
+      results.push({ label: 'Drive folder', url, kind: 'folder' });
+    } else if (lower.startsWith('admit card:')) {
+      results.push({ label: 'Admit Card', url, kind: 'admit' });
+    } else if (lower.startsWith('applicant copy (paid):')) {
+      results.push({ label: 'Paid Copy', url, kind: 'paid' });
+    } else if (lower.startsWith('applicant copy (unpaid):')) {
+      results.push({ label: 'Unpaid Copy', url, kind: 'unpaid' });
+    } else {
+      results.push({ label: 'Drive PDF', url, kind: 'file' });
+    }
+  }
+  return results;
+}
+
+export function mergeDriveNotes(
+  existingNotes: string,
+  updates: Array<{ prefix: string; value: string }>
+): string {
+  const existingLines = (existingNotes || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const normalizedUpdates = updates.filter((u) => u.prefix.trim() && u.value.trim());
+  const updatePrefixes = new Set(normalizedUpdates.map((u) => u.prefix.toLowerCase()));
+
+  const kept = existingLines.filter((line) => {
+    const lower = line.toLowerCase();
+    for (const p of updatePrefixes) {
+      if (lower.startsWith(`${p}:`)) return false;
+    }
+    return true;
+  });
+
+  const added = normalizedUpdates.map((u) => `${u.prefix}: ${u.value.trim()}`);
+  return [...kept, ...added].join('\n');
+}

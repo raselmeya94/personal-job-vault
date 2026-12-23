@@ -7,6 +7,8 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileUp,
+  FolderOpen,
   KeyRound,
   Lock,
   RefreshCw,
@@ -29,6 +31,7 @@ import {
   getStudyingUrgencyStyle,
   isLockedExpired,
 } from '../lib/deadlines';
+import { parseDriveLinksFromNotes } from '../lib/googleDrive';
 
 export type LedgerFilterKey = 'all' | 'studying' | 'pending' | 'ready' | 'done';
 
@@ -39,6 +42,7 @@ interface ApplicationsLedgerProps {
   initialFilter?: LedgerFilterKey;
   onRefresh: () => void;
   onOpenExtract: () => void;
+  onOpenUploadCopy: (job?: JobRecord | null) => void;
   onRequestUpdate: (updated: JobRecord) => void;
   onRequestDelete: (job: JobRecord) => void;
 }
@@ -73,6 +77,7 @@ export function ApplicationsLedger({
   initialFilter = 'all',
   onRefresh,
   onOpenExtract,
+  onOpenUploadCopy,
   onRequestUpdate,
   onRequestDelete,
 }: ApplicationsLedgerProps) {
@@ -222,15 +227,27 @@ export function ApplicationsLedger({
             payment countdowns and stored admit-card credentials.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Sync sheet
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {jobs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenUploadCopy(null)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-teal-800 whitespace-nowrap"
+            >
+              <FileUp className="h-3.5 w-3.5" />
+              Upload Applicant Copy
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Sync sheet
+          </button>
+        </div>
       </div>
 
       {/* Urgent 72h payment & deadline alert banner */}
@@ -435,6 +452,7 @@ export function ApplicationsLedger({
                   const payWin = getPaymentWindowInfo(job);
                   const revealed = Boolean(revealedIds[job.id]);
                   const safeApplyUrl = isSafeHttpUrl(job.applyUrl) ? job.applyUrl : null;
+                  const driveLinks = parseDriveLinksFromNotes(job.notes);
 
                   const rowBgClass = lockedExpired
                     ? 'bg-red-50/40 text-slate-600'
@@ -464,6 +482,22 @@ export function ApplicationsLedger({
                             {job.qualifications && job.applicationFee ? ' · ' : ''}
                             {job.applicationFee ? `Fee: ${job.applicationFee}` : ''}
                           </p>
+                        )}
+                        {driveLinks.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {driveLinks.map((lnk) => (
+                              <a
+                                key={lnk.url}
+                                href={lnk.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-teal-800 transition-colors hover:border-teal-300 hover:bg-teal-50"
+                              >
+                                <FolderOpen className="h-2.5 w-2.5" />
+                                {lnk.label}
+                              </a>
+                            ))}
+                          </div>
                         )}
                       </td>
 
@@ -629,19 +663,30 @@ export function ApplicationsLedger({
                               Locked
                             </button>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEdit(job)}
-                              className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-white/80 hover:text-teal-800"
-                              title={
-                                isStudying
-                                  ? 'Update status once you apply'
-                                  : 'Update status, payment, User ID & password'
-                              }
-                            >
-                              <KeyRound className="h-3.5 w-3.5" />
-                              Update
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onOpenUploadCopy(job)}
+                                className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-teal-800 transition-colors hover:bg-white/80 hover:text-teal-950"
+                                title="Upload Applicant Copy or Admit Card to Google Drive"
+                              >
+                                <FileUp className="h-3.5 w-3.5" />
+                                PDF
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEdit(job)}
+                                className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-white/80 hover:text-teal-800"
+                                title={
+                                  isStudying
+                                    ? 'Update status once you apply'
+                                    : 'Update status, payment, User ID & password'
+                                }
+                              >
+                                <KeyRound className="h-3.5 w-3.5" />
+                                Update
+                              </button>
+                            </>
                           )}
                           {safeApplyUrl && (
                             <a

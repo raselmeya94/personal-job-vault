@@ -23,6 +23,11 @@ import {
   updateJobRecord,
 } from './lib/googleSheets';
 import { collectUrgentAlerts, isLockedExpired } from './lib/deadlines';
+import {
+  mergeDriveNotes,
+  sanitizeDriveFolderName,
+  uploadJobDocumentToDrive,
+} from './lib/googleDrive';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { SheetConnector } from './components/SheetConnector';
 import { HomeSummaryView } from './components/HomeSummaryView';
@@ -37,6 +42,10 @@ import {
 } from './components/ExtractCircularView';
 import { AutofillProfileView } from './components/AutofillProfileView';
 import { ExtensionStudioView } from './components/ExtensionStudioView';
+import {
+  UploadApplicantCopyModal,
+  type ApplicantCopySubmission,
+} from './components/UploadApplicantCopyModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { AppHeader, type WorkspaceTab } from './components/AppHeader';
 import { AppFooter } from './components/AppFooter';
@@ -85,6 +94,10 @@ export default function App() {
   });
 
   const [mutating, setMutating] = useState(false);
+  const [uploadCopyModal, setUploadCopyModal] = useState<{
+    open: boolean;
+    job: JobRecord | null;
+  }>({ open: false, job: null });
   const [pendingConfirm, setPendingConfirm] =
     useState<PendingConfirmation | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -538,6 +551,76 @@ export default function App() {
     });
   };
 
+  const requestUploadApplicantCopy = (submission: ApplicantCopySubmission) => {
+    if (!token || !sheetMeta) return;
+    if (isLockedExpired(submission.job)) {
+      showFeedback(
+        'This application expired before applying, so status updates are locked.',
+        'error'
+      );
+      return;
+    }
+
+    const folderName = sanitizeDriveFolderName(submission.job.postName);
+    const noteLabel =
+      submission.documentType === 'admit_card'
+        ? 'Admit Card'
+        : submission.documentType === 'applicant_paid'
+          ? 'Applicant Copy (Paid)'
+          : submission.documentType === 'applicant_unpaid'
+            ? 'Applicant Copy (Unpaid)'
+            : 'Application Document';
+
+    setPendingConfirm({
+      title: 'Save PDF to Google Drive & update status?',
+      description: `Upload "${submission.desiredFileName}" into "JobVault Documents / ${folderName}" in your Google Drive, and update "${submission.job.postName}" to "${submission.nextStatus}" (Payment: ${submission.nextPaymentStatus}${
+        submission.userId ? `, User ID: ${submission.userId}` : ''
+      }) inside "${sheetMeta.title}".`,
+      confirmLabel: 'Upload & Update',
+      tone: 'primary',
+      action: async () => {
+        const uploaded = await uploadJobDocumentToDrive(
+          token,
+          submission.job.postName,
+          submission.file,
+          submission.desiredFileName
+        );
+
+        const noteUpdates: Array<{ prefix: string; value: string }> = [
+          { prefix: 'Drive Folder', value: uploaded.folderUrl },
+          { prefix: noteLabel, value: uploaded.fileUrl },
+        ];
+        if (submission.feeDeadline && submission.documentType === 'applicant_unpaid') {
+          noteUpdates.push({ prefix: 'Fee Deadline', value: submission.feeDeadline });
+        }
+        if (submission.paymentInstruction && submission.documentType === 'applicant_unpaid') {
+          noteUpdates.push({ prefix: 'Payment SMS', value: submission.paymentInstruction });
+        }
+        if (submission.examDateHint && submission.documentType === 'admit_card') {
+          noteUpdates.push({ prefix: 'Exam Info', value: submission.examDateHint });
+        }
+
+        const updatedJob: JobRecord = {
+          ...submission.job,
+          status: submission.nextStatus,
+          paymentStatus: submission.nextPaymentStatus,
+          userId: submission.userId || submission.job.userId,
+          appliedAt: submission.appliedAt || submission.job.appliedAt || new Date().toISOString(),
+          notes: mergeDriveNotes(submission.job.notes, noteUpdates),
+          updatedAt: new Date().toISOString(),
+        };
+
+        await updateJobRecord(token, sheetMeta, updatedJob);
+        const rows = await fetchJobRecords(token, sheetMeta);
+        setJobs(rows);
+        setUploadCopyModal({ open: false, job: null });
+        showFeedback(
+          `Saved "${uploaded.fileName}" to Drive folder "${uploaded.folderName}" and upgraded status to ${submission.nextStatus}.`
+        );
+      },
+    });
+  };
+
   const urgentCount = useMemo(() => collectUrgentAlerts(jobs).length, [jobs]);
 
   const handleNavigate = (tab: WorkspaceTab, nextFilter?: LedgerFilterKey) => {
@@ -672,6 +755,9 @@ export default function App() {
             initialFilter={ledgerFilter}
             onRefresh={() => token && loadWorkspaceData(token, sheetMeta)}
             onOpenExtract={() => handleNavigate('extract')}
+            onOpenUploadCopy={(job) =>
+              setUploadCopyModal({ open: true, job: job || null })
+            }
             onRequestUpdate={requestUpdateJob}
             onRequestDelete={requestDeleteJob}
           />
@@ -700,6 +786,19 @@ export default function App() {
       </main>
 
       <AppFooter />
+
+      {token && (
+        <UploadApplicantCopyModal
+          open={uploadCopyModal.open}
+          token={token}
+          jobs={jobs}
+          initialJob={uploadCopyModal.job}
+          busy={mutating}
+          onClose={() => !mutating && setUploadCopyModal({ open: false, job: null })}
+          onAuthExpired={handleAuthExpired}
+          onSubmit={requestUploadApplicantCopy}
+        />
+      )}
 
       <ConfirmModal
         open={Boolean(pendingConfirm)}
