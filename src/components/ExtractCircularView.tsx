@@ -181,6 +181,7 @@ export function ExtractCircularView({
   };
 
   const [extracting, setExtracting] = useState(false);
+  const [extractStage, setExtractStage] = useState<'idle' | 'downloading' | 'reading'>('idle');
   const [error, setError] = useState<string | null>(null);
 
   // Live PDF / image preview state for cross-checking extracted fields
@@ -195,6 +196,7 @@ export function ExtractCircularView({
 
   const previewUrlRef = useRef<string | null>(null);
   const autoLoadedUrlRef = useRef<string>('');
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const replacePreviewBlob = (nextUrl: string | null, mime = '', title = '') => {
     if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
@@ -215,9 +217,14 @@ export function ExtractCircularView({
     };
   }, []);
 
-  const loadUrlPreview = async (targetUrl: string) => {
+  const loadUrlPreview = async (
+    targetUrl: string,
+    signal?: AbortSignal
+  ): Promise<{ ok: boolean; error?: string }> => {
     const cleaned = targetUrl.trim();
-    if (!cleaned || !isSafeHttpUrl(cleaned)) return;
+    if (!cleaned || !isSafeHttpUrl(cleaned)) {
+      return { ok: false, error: 'Please enter a valid PDF link starting with https:// or http://.' };
+    }
 
     setPreviewLoading(true);
     setPreviewError(null);
@@ -230,11 +237,12 @@ export function ExtractCircularView({
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ pdfUrl: cleaned }),
+        signal,
       });
 
       if (res.status === 401) {
         onAuthExpired();
-        return;
+        return { ok: false, error: 'Your Google session expired.' };
       }
 
       if (!res.ok) {
@@ -247,7 +255,7 @@ export function ExtractCircularView({
         }
         replacePreviewBlob(null);
         setPreviewError(msg);
-        return;
+        return { ok: false, error: msg };
       }
 
       const contentType = (res.headers.get('content-type') || 'application/pdf')
@@ -258,9 +266,15 @@ export function ExtractCircularView({
       const objectUrl = URL.createObjectURL(blob);
       const urlName = cleaned.split('/').pop()?.split('?')[0] || 'Circular preview';
       replacePreviewBlob(objectUrl, contentType, urlName);
+      return { ok: true };
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { ok: false, error: 'Cancelled.' };
+      }
+      const msg = err?.message || 'Could not load PDF preview.';
       replacePreviewBlob(null);
-      setPreviewError(err?.message || 'Could not load PDF preview.');
+      setPreviewError(msg);
+      return { ok: false, error: msg };
     } finally {
       setPreviewLoading(false);
     }
@@ -301,9 +315,20 @@ export function ExtractCircularView({
     }
   };
 
+  const handleCancelExtract = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setExtracting(false);
+    setExtractStage('idle');
+    setPreviewLoading(false);
+  };
+
   const handleExtract = async () => {
     setError(null);
     let body: Record<string, string> = {};
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     if (mode === 'upload') {
       if (!selectedFile) {
@@ -323,13 +348,29 @@ export function ExtractCircularView({
         handleSelectFile(selectedFile);
       }
     } else if (mode === 'url') {
-      if (!pdfUrl.trim() || !/^https?:\/\//i.test(pdfUrl.trim())) {
+      const cleaned = pdfUrl.trim();
+      if (!cleaned || !/^https?:\/\//i.test(cleaned)) {
         setError('Please enter a valid PDF link starting with https:// or http://.');
         return;
       }
-      body = { pdfUrl: pdfUrl.trim(), sourceUrl: pdfUrl.trim() };
-      // Fetch preview alongside extraction so user can cross-check immediately
-      void loadUrlPreview(pdfUrl.trim());
+
+      // Step 1: Download & cache the PDF once (separate HTTP window from AI extraction)
+      setExtracting(true);
+      setExtractStage('downloading');
+      const dl = await loadUrlPreview(cleaned, controller.signal);
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (!dl.ok) {
+        setExtracting(false);
+        setExtractStage('idle');
+        setError(
+          dl.error ||
+            'Could not download the PDF from that portal. Download it in your browser and use Upload PDF instead.'
+        );
+        return;
+      }
+      body = { pdfUrl: cleaned, sourceUrl: cleaned };
     } else {
       if (rawText.trim().length < 20) {
         setError('Please paste at least a short paragraph of circular details.');
@@ -339,6 +380,7 @@ export function ExtractCircularView({
     }
 
     setExtracting(true);
+    setExtractStage('reading');
     try {
       const res = await fetch('/api/extract-circular', {
         method: 'POST',
@@ -347,6 +389,7 @@ export function ExtractCircularView({
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(body),
+        signal: controller.signal,
       });
 
       if (res.status === 401) {
@@ -388,9 +431,14 @@ export function ExtractCircularView({
       }));
       if (mode !== 'text') setShowPreview(true);
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return;
+      }
       setError(err?.message || 'Failed to extract circular details.');
     } finally {
+      abortControllerRef.current = null;
       setExtracting(false);
+      setExtractStage('idle');
     }
   };
 
@@ -809,9 +857,35 @@ export function ExtractCircularView({
             )}
 
             {error && (
-              <p role="alert" className="text-xs font-medium text-red-700">
-                {error}
-              </p>
+              <div role="alert" className="space-y-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+                <p className="font-medium">{error}</p>
+                {mode === 'url' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {safeExternalPdfUrl && (
+                      <a
+                        href={safeExternalPdfUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-white px-2.5 py-1 font-medium text-red-900 hover:bg-red-100/60"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Open PDF to download
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSessionChange((prev) => ({ ...prev, mode: 'upload' }));
+                        setError(null);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md bg-teal-700 px-2.5 py-1 font-medium text-white hover:bg-teal-800"
+                    >
+                      <FileUp className="h-3 w-3" />
+                      Switch to Upload PDF
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
 
             <div className="flex flex-wrap items-center gap-2.5">
@@ -821,13 +895,27 @@ export function ExtractCircularView({
                 onClick={handleExtract}
                 className="inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-teal-700 to-teal-600 px-5 py-2.5 text-sm font-medium text-white shadow-xs transition-all hover:from-teal-800 hover:to-teal-700 disabled:opacity-60 whitespace-nowrap"
               >
-                {extracting ? 'Reading circular...' : 'Extract details'}
+                {extracting
+                  ? extractStage === 'downloading'
+                    ? 'Downloading PDF from portal...'
+                    : 'Reading circular details...'
+                  : 'Extract details'}
                 {!extracting && <ArrowRight className="h-4 w-4" />}
               </button>
+              {extracting && (
+                <button
+                  type="button"
+                  onClick={handleCancelExtract}
+                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+              )}
               <button
                 type="button"
+                disabled={extracting}
                 onClick={resetDraft}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
               >
                 <Trash2 className="h-3.5 w-3.5 text-slate-500" />
                 {hasExtracted ? 'Clear extracted info' : 'Clear'}

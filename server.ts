@@ -13,7 +13,9 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PAYLOAD_MB = 18;
 const MAX_PDF_BYTES = 14 * 1024 * 1024;
-const FETCH_TIMEOUT_MS = 15000;
+const FETCH_TIMEOUT_MS = 60000;
+const PDF_CACHE_TTL_MS = 3 * 60_000;
+const MAX_PDF_CACHE_ENTRIES = 6;
 const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
   'image/png',
@@ -30,6 +32,10 @@ const ai = new GoogleGenAI({
 
 // Brief in-memory token verification cache (avoids repeated round-trips within 60s)
 const verifiedTokens = new Map<string, number>();
+
+type CachedCircularFile = { base64: string; mimeType: string; finalUrl: string };
+const recentPdfCache = new Map<string, { value: CachedCircularFile; expiresAt: number }>();
+const inFlightPdfFetches = new Map<string, Promise<CachedCircularFile>>();
 
 function isPrivateOrReservedIp(ip: string): boolean {
   if (net.isIPv4(ip)) {
@@ -99,7 +105,13 @@ async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
-async function fetchCircularFileFromUrl(initialUrl: string): Promise<{ base64: string; mimeType: string; finalUrl: string }> {
+function isAbortError(err: any): boolean {
+  const name = String(err?.name || '');
+  const msg = String(err?.message || '').toLowerCase();
+  return name === 'AbortError' || name === 'TimeoutError' || msg.includes('aborted') || msg.includes('timeout');
+}
+
+async function downloadCircularOnce(initialUrl: string): Promise<CachedCircularFile> {
   let currentUrl = initialUrl;
   const maxRedirects = 4;
 
@@ -115,16 +127,23 @@ async function fetchCircularFileFromUrl(initialUrl: string): Promise<{ base64: s
         redirect: 'manual',
         signal: controller.signal,
         headers: {
-          'User-Agent': 'JobVault-Circular-Reader/1.0',
-          Accept: 'application/pdf,image/png,image/jpeg,image/webp,*/*;q=0.5',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'application/pdf,image/png,image/jpeg,image/webp,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8',
+          Referer: `${safeUrl.origin}/`,
         },
       });
     } catch (err: any) {
       clearTimeout(timer);
-      if (err?.name === 'AbortError') {
-        throw new Error('Timed out downloading the PDF link. Try uploading the file directly.');
+      if (isAbortError(err)) {
+        throw new Error(
+          'The portal took too long to respond while downloading this PDF. Download it in your browser and use Upload PDF instead.'
+        );
       }
-      throw new Error('Could not download the file from that link. Try uploading the PDF directly.');
+      throw new Error(
+        'Could not connect to that PDF link. Download it in your browser and use Upload PDF instead.'
+      );
     }
 
     if (response.status >= 300 && response.status < 400) {
@@ -139,7 +158,9 @@ async function fetchCircularFileFromUrl(initialUrl: string): Promise<{ base64: s
 
     if (!response.ok) {
       clearTimeout(timer);
-      throw new Error(`The portal returned status ${response.status} for that link. Try uploading the PDF directly.`);
+      throw new Error(
+        `The portal returned status ${response.status} for that link. Try downloading and uploading the PDF directly.`
+      );
     }
 
     const contentLengthHeader = response.headers.get('content-length');
@@ -151,6 +172,15 @@ async function fetchCircularFileFromUrl(initialUrl: string): Promise<{ base64: s
     let arrayBuf: ArrayBuffer;
     try {
       arrayBuf = await response.arrayBuffer();
+    } catch (err: any) {
+      if (isAbortError(err)) {
+        throw new Error(
+          'Download timed out while receiving the PDF bytes. The portal may be slow — download it in your browser and use Upload PDF instead.'
+        );
+      }
+      throw new Error(
+        'The connection dropped while downloading the PDF. Try again or upload the file directly.'
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -193,6 +223,43 @@ async function fetchCircularFileFromUrl(initialUrl: string): Promise<{ base64: s
   }
 
   throw new Error('Too many redirects while fetching the PDF link.');
+}
+
+async function fetchCircularFileFromUrl(initialUrl: string): Promise<CachedCircularFile> {
+  const key = initialUrl.trim();
+  const now = Date.now();
+
+  const cached = recentPdfCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
+  if (cached) {
+    recentPdfCache.delete(key);
+  }
+
+  // Deduplicate simultaneous preview + extract requests for the same URL
+  const existingPromise = inFlightPdfFetches.get(key);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const fetchPromise = (async () => {
+    try {
+      const value = await downloadCircularOnce(key);
+      // Keep cache small and bounded
+      if (recentPdfCache.size >= MAX_PDF_CACHE_ENTRIES) {
+        const oldestKey = recentPdfCache.keys().next().value;
+        if (oldestKey) recentPdfCache.delete(oldestKey);
+      }
+      recentPdfCache.set(key, { value, expiresAt: Date.now() + PDF_CACHE_TTL_MS });
+      return value;
+    } finally {
+      inFlightPdfFetches.delete(key);
+    }
+  })();
+
+  inFlightPdfFetches.set(key, fetchPromise);
+  return fetchPromise;
 }
 
 async function verifyBearerToken(req: Request, res: Response, next: NextFunction) {
