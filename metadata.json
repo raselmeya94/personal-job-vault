@@ -1,0 +1,6 @@
+{
+  "name": "JobVault — Personal Job Tracker & Chrome Extension",
+  "description": "Extract government and private job circulars from PDFs, autofill applications, store admit-card credentials in Google Sheets, and download your personal Chrome extension.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

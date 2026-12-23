@@ -1,0 +1,2199 @@
+import JSZip from 'jszip';
+import { APPLICATION_HEADERS, type AutofillProfile, type SheetMetadata } from '../types';
+
+export interface ExtensionBuildOptions {
+  apiBaseUrl: string;
+  sheetMeta: SheetMetadata | null;
+  profile: AutofillProfile;
+  lockToMySheet?: boolean;
+  chromeExtensionClientId?: string;
+}
+
+async function generatePngIcon(size: number): Promise<Blob> {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not initialize icon canvas.');
+  }
+
+  const r = Math.round(size * 0.24);
+  const grad = ctx.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, '#0f766e');
+  grad.addColorStop(1, '#0d9488');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(r, 0);
+  ctx.lineTo(size - r, 0);
+  ctx.quadraticCurveTo(size, 0, size, r);
+  ctx.lineTo(size, size - r);
+  ctx.quadraticCurveTo(size, size, size - r, size);
+  ctx.lineTo(r, size);
+  ctx.quadraticCurveTo(0, size, 0, size - r);
+  ctx.lineTo(0, r);
+  ctx.quadraticCurveTo(0, 0, r, 0);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(1.5, size * 0.08);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  const padX = size * 0.26;
+  const topY = size * 0.24;
+  const boxW = size * 0.48;
+  const boxH = size * 0.52;
+  ctx.strokeRect(padX, topY, boxW, boxH);
+
+  ctx.beginPath();
+  ctx.moveTo(padX + boxW * 0.22, topY + boxH * 0.34);
+  ctx.lineTo(padX + boxW * 0.78, topY + boxH * 0.34);
+  ctx.moveTo(padX + boxW * 0.22, topY + boxH * 0.58);
+  ctx.lineTo(padX + boxW * 0.62, topY + boxH * 0.58);
+  ctx.stroke();
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('Failed to generate extension icon PNG.'));
+    }, 'image/png');
+  });
+}
+
+function buildManifest(options: ExtensionBuildOptions) {
+  const cleanOrigin = options.apiBaseUrl.replace(/\/+$/, '');
+  const dedicatedExtClientId = (options.chromeExtensionClientId || '').trim();
+  const manifest: Record<string, any> = {
+    manifest_version: 3,
+    name: 'JobVault — Personal Job Tracker',
+    version: '1.4.0',
+    description:
+      'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, extract circular PDFs, autofill portals, store admit-card keys, and receive repeating 72-hour unpaid payment alerts.',
+    permissions: [
+      'activeTab',
+      'scripting',
+      'storage',
+      'identity',
+      'tabs',
+      'alarms',
+      'notifications',
+    ],
+    host_permissions: [
+      `${cleanOrigin}/*`,
+      'https://sheets.googleapis.com/*',
+      'https://www.googleapis.com/*',
+      'https://oauth2.googleapis.com/*',
+    ],
+    externally_connectable: {
+      matches: [`${cleanOrigin}/*`],
+    },
+    action: {
+      default_popup: 'popup.html',
+      default_title: 'JobVault',
+      default_icon: {
+        '16': 'icons/icon16.png',
+        '48': 'icons/icon48.png',
+        '128': 'icons/icon128.png',
+      },
+    },
+    icons: {
+      '16': 'icons/icon16.png',
+      '48': 'icons/icon48.png',
+      '128': 'icons/icon128.png',
+    },
+    background: {
+      service_worker: 'background.js',
+    },
+    content_scripts: [
+      {
+        matches: ['http://*/*', 'https://*/*'],
+        js: ['content.js'],
+        run_at: 'document_idle',
+      },
+    ],
+  };
+
+  if (dedicatedExtClientId) {
+    manifest.oauth2 = {
+      client_id: dedicatedExtClientId,
+      scopes: [
+        'https://www.googleapis.com/auth/spreadsheets',
+        'https://www.googleapis.com/auth/drive.file',
+        'https://www.googleapis.com/auth/userinfo.email',
+      ],
+    };
+  }
+
+  return manifest;
+}
+
+function buildPopupHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JobVault</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <!-- Compact Modern Header -->
+    <header class="topbar">
+      <div class="brand-lockup">
+        <div class="logo-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="3" width="16" height="18" rx="3"></rect>
+            <line x1="8" y1="9" x2="16" y2="9"></line>
+            <line x1="8" y1="14" x2="13" y2="14"></line>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand">JobVault</div>
+          <div id="accountLabel" class="brand-sub">Personal Job Tracker</div>
+        </div>
+      </div>
+
+      <div id="headerActions" class="icon-actions hidden">
+        <button id="checkAlertsTopBtn" class="icon-btn" type="button" title="Check payment & deadline alerts" aria-label="Check alerts">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path>
+            <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path>
+          </svg>
+          <span id="bellBadge" class="bell-badge hidden">0</span>
+        </button>
+        <button id="openSheetBtn" class="icon-btn" type="button" title="Open Google Sheet" aria-label="Open Google Sheet">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="8" y1="13" x2="16" y2="13"></line>
+            <line x1="8" y1="17" x2="16" y2="17"></line>
+          </svg>
+        </button>
+        <button id="signOutBtn" class="icon-btn" type="button" title="Sign out" aria-label="Sign out">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+            <polyline points="16 17 21 12 16 7"></polyline>
+            <line x1="21" y1="12" x2="9" y2="12"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Sleek Login Gate -->
+    <section id="authGate" class="auth-gate">
+      <div class="gate-hero">
+        <h1>Welcome to JobVault</h1>
+        <p class="gate-copy">
+          Sign in with Google to auto-create your private spreadsheet, autofill
+          portals, and receive repeating 72-hour unpaid payment reminders.
+        </p>
+      </div>
+
+      <button id="gateSignInBtn" class="gsi-btn full" type="button">
+        <svg class="gsi-svg" viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
+          <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
+          <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
+          <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
+        </svg>
+        <span>Sign in with Google</span>
+      </button>
+      <p id="gateStatus" class="status-note hidden"></p>
+
+      <div class="feature-list">
+        <div class="feature-row">
+          <div class="feature-ico">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+          </div>
+          <span>Auto-creates a personal Google Sheet in your Drive</span>
+        </div>
+        <div class="feature-row">
+          <div class="feature-ico">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg>
+          </div>
+          <span>Repeats alerts before 72h unpaid payment expiry</span>
+        </div>
+        <div class="feature-row">
+          <div class="feature-ico">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+          </div>
+          <span>Saves User ID &amp; password for admit card downloads</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Authenticated Mini-App Workspace -->
+    <div id="appShell" class="hidden">
+      <!-- Live 3-Stat Strip -->
+      <div class="stats-strip">
+        <div class="stat-cell">
+          <div id="statTotal" class="stat-val">0</div>
+          <div class="stat-lbl">Saved</div>
+        </div>
+        <div class="stat-cell">
+          <div id="statUnpaid" class="stat-val warn">0</div>
+          <div class="stat-lbl">Unpaid 72h</div>
+        </div>
+        <div class="stat-cell">
+          <div id="statKeys" class="stat-val accent">0</div>
+          <div class="stat-lbl">Keys stored</div>
+        </div>
+      </div>
+
+      <div id="alertBanner" class="alert-banner hidden"></div>
+
+      <!-- Segmented Pill Tabs with Icons -->
+      <div class="tabs-wrap">
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-tab="scan" type="button">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+            <span>Scan</span>
+          </button>
+          <button class="tab" data-tab="fill" type="button">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"></path></svg>
+            <span>Autofill</span>
+          </button>
+          <button class="tab" data-tab="keys" type="button">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"></circle><path d="m21 2-9.6 9.6"></path><path d="m15.5 7.5 3 3L22 7l-3-3"></path></svg>
+            <span>Keys</span>
+          </button>
+          <button class="tab" data-tab="settings" type="button">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path></svg>
+            <span>Settings</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- SCAN PANEL -->
+      <main id="panel-scan" class="panel active">
+        <div class="card">
+          <label class="field-label" for="pdfUrlInput">Circular PDF link</label>
+          <div class="url-row">
+            <div class="input-with-icon">
+              <svg class="field-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+              <input id="pdfUrlInput" type="url" placeholder="Paste circular PDF URL..." />
+            </div>
+            <button id="useTabUrlBtn" class="btn-soft" type="button">Use Tab</button>
+          </div>
+
+          <div class="divider-or"><span>or upload file</span></div>
+
+          <input id="pdfFileInput" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" class="hidden-file" />
+          <label id="dropzone" for="pdfFileInput" class="dropzone">
+            <div class="drop-ico" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+            </div>
+            <div id="dropTitle" class="drop-title">Click to upload PDF or image</div>
+            <div id="dropSub" class="drop-sub">English or Bangla circular · Max 14 MB</div>
+          </label>
+          <button id="clearFileBtn" class="link-clear hidden" type="button">Remove selected file</button>
+
+          <button id="extractBtn" class="btn-primary full mt" type="button">
+            <span>Extract Circular Details</span>
+          </button>
+
+          <div id="scanFeedback" class="feedback hidden">
+            <p id="scanMsg" class="feedback-text"></p>
+            <button id="openInWebExtractBtn" class="btn-amber full hidden" type="button">Open in JobVault Web App to Extract</button>
+          </div>
+        </div>
+
+        <div id="extractedBox" class="card mt hidden">
+          <div class="card-head">
+            <span class="card-title">Review extracted fields</span>
+          </div>
+          <div id="postPickerWrap" class="hidden mt-sm">
+            <label class="field-label" for="postPicker">Select post from circular</label>
+            <select id="postPicker"></select>
+          </div>
+          <div class="kv-grid">
+            <label>Organization <input id="extOrg" type="text" /></label>
+            <label>Post Name <input id="extPost" type="text" /></label>
+            <div class="two-col">
+              <label>Grade <input id="extGrade" type="text" /></label>
+              <label>Salary <input id="extSalary" type="text" /></label>
+            </div>
+            <div class="two-col">
+              <label>Start Date <input id="extStart" type="text" placeholder="YYYY-MM-DD" /></label>
+              <label>End Date <input id="extEnd" type="text" placeholder="YYYY-MM-DD" /></label>
+            </div>
+            <label>Qualifications <textarea id="extQual" rows="2"></textarea></label>
+            <label>Apply URL <input id="extUrl" type="url" /></label>
+            <div class="two-col">
+              <label>Application Fee <input id="extFee" type="text" /></label>
+              <label>Initial Status
+                <select id="extStatus">
+                  <option value="Studying">Studying</option>
+                  <option value="Applied - Payment Pending">Applied (Start 72h timer)</option>
+                  <option value="Paid & Confirmed">Paid &amp; Confirmed</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <button id="saveJobBtn" class="btn-primary full mt" type="button">Save to Google Sheet</button>
+        </div>
+
+        <button id="quickManualBtn" class="btn-ghost full mt-sm" type="button">+ Add job details manually</button>
+      </main>
+
+      <!-- AUTOFILL PANEL -->
+      <main id="panel-fill" class="panel">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Portal autofill</span>
+            <button id="syncProfileBtn" class="text-btn" type="button">Sync</button>
+          </div>
+          <p class="helper">
+            Fills matching name, parent, DOB, NID, phone, address, and academic
+            fields on the active tab. Never auto-submits forms.
+          </p>
+          <div id="profilePreview" class="profile-grid"></div>
+          <button id="fillNowBtn" class="btn-primary full mt" type="button">Fill This Application Form</button>
+          <div id="fillFeedback" class="feedback hidden">
+            <p id="fillMsg" class="feedback-text"></p>
+          </div>
+        </div>
+      </main>
+
+      <!-- KEYS PANEL -->
+      <main id="panel-keys" class="panel">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Payment &amp; admit-card keys</span>
+            <button id="loadJobsBtn" class="text-btn" type="button">Refresh</button>
+          </div>
+          <label class="field-label mt-sm" for="jobSelect">Select application</label>
+          <select id="jobSelect">
+            <option value="">Loading applications...</option>
+          </select>
+
+          <div id="keyForm" class="hidden mt">
+            <div id="keyTimerBox" class="timer-box hidden"></div>
+            <div class="two-col">
+              <label>Status
+                <select id="keyStatus">
+                  <option value="Studying">Studying</option>
+                  <option value="Applied - Payment Pending">Applied - Payment Pending</option>
+                  <option value="Paid & Confirmed">Paid &amp; Confirmed</option>
+                  <option value="Admit Card Ready">Admit Card Ready</option>
+                  <option value="Exam Done">Exam Done</option>
+                  <option value="Expired">Expired</option>
+                </select>
+              </label>
+              <label>Payment
+                <select id="keyPayment">
+                  <option value="Unpaid">Unpaid</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Paid">Paid</option>
+                </select>
+              </label>
+            </div>
+            <label class="field-label mt-sm" for="keyTxId">Payment Ref / TxID</label>
+            <input id="keyTxId" type="text" placeholder="Optional reference number" />
+            <div class="two-col mt-sm">
+              <label>User ID <input id="keyUserId" type="text" placeholder="Admit login ID" /></label>
+              <label>Password / Key <input id="keyPassword" type="text" placeholder="Admit password" /></label>
+            </div>
+            <button id="updateKeyBtn" class="btn-primary full mt" type="button">Save Payment &amp; Credentials</button>
+          </div>
+
+          <div id="keysFeedback" class="feedback hidden">
+            <p id="keysMsg" class="feedback-text"></p>
+          </div>
+        </div>
+      </main>
+
+      <!-- SETTINGS PANEL -->
+      <main id="panel-settings" class="panel">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">72-hour payment reminders</span>
+          </div>
+          <label class="checkbox-row mt-sm">
+            <input id="cfgAlertsEnabled" type="checkbox" checked />
+            <span>Send repeating Chrome alerts for unpaid 72h jobs &amp; closing dates</span>
+          </label>
+          <label class="field-label mt-sm" for="cfgCheckInterval">Check interval</label>
+          <select id="cfgCheckInterval">
+            <option value="15">Every 15 minutes (strict)</option>
+            <option value="30">Every 30 minutes (recommended)</option>
+            <option value="60">Every 1 hour</option>
+            <option value="180">Every 3 hours</option>
+          </select>
+          <div class="two-col mt-sm">
+            <button id="testNotifyBtn" class="btn-soft" type="button">Test Alert</button>
+            <button id="runAlertScanBtn" class="btn-soft" type="button">Check Now</button>
+          </div>
+        </div>
+
+        <div class="card mt">
+          <div class="card-head">
+            <span class="card-title">Google Sheet &amp; server</span>
+          </div>
+          <label class="field-label mt-sm" for="cfgSheetId">Spreadsheet ID</label>
+          <input id="cfgSheetId" type="text" class="mono" />
+          <div class="two-col mt-sm">
+            <label>Applications Tab <input id="cfgAppsTab" type="text" /></label>
+            <label>Profile Tab <input id="cfgProfileTab" type="text" /></label>
+          </div>
+          <label class="field-label mt-sm" for="cfgApiUrl">Extraction Server URL</label>
+          <input id="cfgApiUrl" type="url" class="mono" />
+          <div class="two-col mt">
+            <button id="createFreshSheetBtn" class="btn-soft" type="button">New Sheet</button>
+            <button id="saveCfgBtn" class="btn-primary" type="button">Save Settings</button>
+          </div>
+        </div>
+
+        <div id="cfgFeedback" class="feedback hidden mt-sm">
+          <p id="cfgMsg" class="feedback-text"></p>
+        </div>
+
+        <div class="meta-footer mt">
+          <span class="mono">ID: <span id="extIdText"></span></span>
+          <button id="openWebBtn" class="text-btn" type="button">Open Web App</button>
+        </div>
+      </main>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
+`;
+}
+
+function buildPopupCss(): string {
+  return `* { box-sizing: border-box; }
+:root {
+  --teal: #0f766e;
+  --teal-hover: #115e59;
+  --teal-soft: #f0fdfa;
+  --ink: #0f172a;
+  --muted: #64748b;
+  --border: #e2e8f0;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+}
+body {
+  margin: 0;
+  width: 404px;
+  max-height: 600px;
+  overflow-y: auto;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.brand-lockup { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.logo-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #0f766e 0%, #0d9488 100%);
+  color: #ffffff;
+  flex-shrink: 0;
+}
+.brand-text { min-width: 0; }
+.brand { font-weight: 700; font-size: 14px; letter-spacing: -0.02em; color: var(--ink); line-height: 1.15; }
+.brand-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 215px; line-height: 1.3; }
+.icon-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #475569;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.icon-btn:hover { background: #f1f5f9; color: var(--ink); }
+.bell-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: #b91c1c;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+.text-btn {
+  background: none;
+  border: none;
+  color: var(--teal);
+  font-weight: 600;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+.text-btn:hover { text-decoration: underline; }
+
+/* Login Gate */
+.auth-gate { padding: 24px 18px 20px; background: var(--surface); }
+.gate-hero h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); }
+.gate-copy { margin: 7px 0 18px; font-size: 12.5px; line-height: 1.55; color: #475569; }
+.gsi-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 42px;
+  background: #ffffff;
+  color: var(--ink);
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 0 16px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.gsi-btn:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
+.gsi-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.gsi-svg { width: 18px; height: 18px; flex-shrink: 0; }
+.status-note {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--teal-soft);
+  border: 1px solid #99f6e4;
+  color: #115e59;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.status-note.error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+.feature-list { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.feature-row { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #334155; }
+.feature-ico {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: var(--teal-soft);
+  color: var(--teal);
+  flex-shrink: 0;
+}
+
+/* Stats Strip */
+.stats-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.stat-cell { padding: 9px 10px; text-align: center; }
+.stat-cell + .stat-cell { border-left: 1px solid var(--border); }
+.stat-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 16px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 1.2; }
+.stat-val.warn { color: #b45309; }
+.stat-val.accent { color: var(--teal); }
+.stat-lbl { font-size: 10.5px; color: var(--muted); margin-top: 1px; }
+
+/* Alert Banner */
+.alert-banner {
+  background: #fef2f2;
+  border-bottom: 1px solid #fecaca;
+  padding: 8px 14px;
+  font-size: 11.5px;
+  color: #991b1b;
+  line-height: 1.4;
+}
+.alert-banner.warning { background: #fffbeb; border-bottom-color: #fde68a; color: #92400e; }
+
+/* Segmented Tabs */
+.tabs-wrap { padding: 10px 14px 2px; background: var(--bg); }
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: #e2e8f0;
+}
+.tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  padding: 7px 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #475569;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.tab:hover { color: var(--ink); }
+.tab.active {
+  background: var(--surface);
+  color: var(--teal);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* Panels & Cards */
+.panel { display: none; padding: 10px 14px 14px; }
+.panel.active { display: block; }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 13px;
+}
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.card-title { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.field-label { display: block; font-size: 11px; font-weight: 600; color: #475569; margin-bottom: 5px; }
+
+.url-row { display: flex; gap: 7px; align-items: center; }
+.input-with-icon { position: relative; flex: 1; min-width: 0; }
+.field-ico { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: #94a3b8; pointer-events: none; }
+.input-with-icon input { padding-left: 30px; }
+
+input[type="text"], input[type="url"], select, textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font-size: 12px;
+  background: #ffffff;
+  color: var(--ink);
+  font-family: inherit;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+input:focus, select:focus, textarea:focus {
+  outline: none;
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
+}
+
+.divider-or {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+  font-size: 10.5px;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.divider-or::before, .divider-or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+.hidden-file { display: none; }
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 16px 12px;
+  border: 1.5px dashed #cbd5e1;
+  border-radius: 9px;
+  background: #f8fafc;
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.dropzone:hover { border-color: var(--teal); background: var(--teal-soft); }
+.dropzone.has-file { border-style: solid; border-color: #5eead4; background: var(--teal-soft); }
+.drop-ico {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  color: var(--teal);
+  margin-bottom: 2px;
+}
+.drop-title { font-size: 12px; font-weight: 600; color: var(--ink); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop-sub { font-size: 11px; color: var(--muted); }
+.link-clear {
+  display: block;
+  margin: 6px auto 0;
+  background: none;
+  border: none;
+  color: #64748b;
+  font-size: 11px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.two-col label, .kv-grid label { font-size: 11px; font-weight: 600; color: #475569; display: flex; flex-direction: column; gap: 4px; }
+.kv-grid { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: linear-gradient(180deg, #0f766e 0%, #0d6a63 100%);
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(15, 118, 110, 0.25);
+  transition: filter 140ms ease, transform 80ms ease;
+}
+.btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+.btn-primary:active:not(:disabled) { transform: translateY(0.5px); }
+.btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.btn-soft {
+  background: #f1f5f9;
+  color: var(--ink);
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease;
+}
+.btn-soft:hover { background: #e2e8f0; }
+
+.btn-amber {
+  margin-top: 8px;
+  background: #b45309;
+  color: #ffffff;
+  border: none;
+  border-radius: 7px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-amber:hover { background: #92400e; }
+
+.btn-ghost {
+  background: transparent;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  padding: 7px 12px;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-ghost:hover { border-color: var(--teal); color: var(--teal); background: var(--teal-soft); }
+
+.feedback {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--teal-soft);
+  border: 1px solid #99f6e4;
+}
+.feedback.error { background: #fef2f2; border-color: #fecaca; }
+.feedback.warning { background: #fffbeb; border-color: #fde68a; }
+.feedback-text { margin: 0; font-size: 11.5px; line-height: 1.45; color: #115e59; }
+.feedback.error .feedback-text { color: #991b1b; }
+.feedback.warning .feedback-text { color: #92400e; }
+
+.timer-box {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #92400e;
+}
+.timer-box.critical { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+
+.profile-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: #334155;
+}
+.profile-row { display: flex; justify-content: space-between; gap: 8px; }
+.profile-key { color: var(--muted); font-size: 11px; }
+.profile-val { font-weight: 500; color: var(--ink); text-align: right; }
+
+.checkbox-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: #334155; line-height: 1.4; }
+.checkbox-row input { width: auto; margin-top: 2px; accent-color: var(--teal); }
+.helper { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.meta-footer { display: flex; align-items: center; justify-content: space-between; font-size: 10px; color: var(--muted); padding: 0 2px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; }
+.full { width: 100%; }
+.mt { margin-top: 11px; }
+.mt-sm { margin-top: 8px; }
+.hidden { display: none !important; }
+`;
+}
+
+function buildBackgroundJs(defaultOrigin: string): string {
+  return `const DEFAULT_API_BASE = ${JSON.stringify(defaultOrigin)};
+const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
+const ALARM_NAME = 'jobvault_alert_check';
+const PAYMENT_WINDOW_HOURS = 72;
+
+function getStorage(keys) {
+  return new Promise((resolve) => chrome.storage.local.get(keys, (res) => resolve(res || {})));
+}
+
+function setStorage(data) {
+  return new Promise((resolve) => chrome.storage.local.set(data, resolve));
+}
+
+function escapeTab(title) {
+  return "'" + String(title || 'Applications').replace(/'/g, "''") + "'";
+}
+
+async function getSilentToken() {
+  const store = await getStorage(['jobvaultAuthSession']);
+  const session = store.jobvaultAuthSession;
+  if (session?.accessToken && Number(session.expiresAt || 0) > Date.now() + 30000) {
+    return String(session.accessToken);
+  }
+  return new Promise((resolve) => {
+    try {
+      chrome.identity.getAuthToken({ interactive: false }, (token) => {
+        if (chrome.runtime.lastError || !token) resolve(null);
+        else resolve(token);
+      });
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+function evaluateRowAlert(row, nowMs) {
+  const id = String(row[0] || '');
+  const org = String(row[1] || '');
+  const postName = String(row[2] || 'Job application');
+  const endDate = String(row[8] || '').trim();
+  const applyUrl = String(row[12] || '').trim();
+  const status = String(row[13] || 'Studying');
+  const paymentStatus = String(row[14] || 'Unpaid');
+  const updatedAt = String(row[19] || '').trim();
+  const appliedAt = String(row[20] || '').trim();
+
+  if (
+    paymentStatus !== 'Paid' &&
+    status !== 'Paid & Confirmed' &&
+    status !== 'Admit Card Ready' &&
+    status !== 'Exam Done' &&
+    status !== 'Expired' &&
+    (status === 'Applied - Payment Pending' || paymentStatus === 'Pending' || Boolean(appliedAt))
+  ) {
+    const anchorStr = appliedAt || updatedAt;
+    if (anchorStr) {
+      const anchorMs = new Date(anchorStr).getTime();
+      if (!Number.isNaN(anchorMs)) {
+        const diffMs = anchorMs + PAYMENT_WINDOW_HOURS * 3600000 - nowMs;
+        if (diffMs <= 0) {
+          return {
+            key: id + ':payment',
+            kind: 'payment',
+            severity: 'critical',
+            repeatEveryMs: 30 * 60 * 1000,
+            title: 'Payment overdue (72h limit): ' + postName,
+            message: (org ? org + ' — ' : '') + 'Unpaid past 72h. Check portal immediately so your application is not cancelled.',
+            url: applyUrl,
+          };
+        }
+        const hoursLeft = Math.floor(diffMs / 3600000);
+        const minsLeft = Math.floor((diffMs % 3600000) / 60000);
+        const repeatEveryMs =
+          hoursLeft <= 12 ? 30 * 60 * 1000 : hoursLeft <= 24 ? 60 * 60 * 1000 : 4 * 60 * 60 * 1000;
+        return {
+          key: id + ':payment',
+          kind: 'payment',
+          severity: hoursLeft <= 12 ? 'critical' : 'warning',
+          repeatEveryMs,
+          title: 'Payment due in ' + hoursLeft + 'h ' + minsLeft + 'm: ' + postName,
+          message: (org ? org + ' — ' : '') + 'Complete payment within 72h of applying to avoid automatic cancellation.',
+          url: applyUrl,
+        };
+      }
+    }
+  }
+
+  if (status === 'Studying' && /^\\d{4}-\\d{2}-\\d{2}$/.test(endDate)) {
+    const endMs = new Date(endDate + 'T23:59:59').getTime();
+    if (!Number.isNaN(endMs)) {
+      const daysLeft = Math.ceil((endMs - nowMs) / 86400000);
+      if (daysLeft >= 0 && daysLeft <= 3) {
+        return {
+          key: id + ':deadline',
+          kind: 'deadline',
+          severity: daysLeft <= 1 ? 'critical' : 'warning',
+          repeatEveryMs: daysLeft === 0 ? 2 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000,
+          title: (daysLeft === 0 ? 'Closes today: ' : 'Closing in ' + daysLeft + 'd: ') + postName,
+          message: (org ? org + ' — ' : '') + 'Application end date is ' + endDate + '. Apply before it closes.',
+          url: applyUrl,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+function updateBadge(alerts) {
+  if (!alerts.length) {
+    chrome.action.setBadgeText({ text: '' });
+    return;
+  }
+  const hasCritical = alerts.some((a) => a.severity === 'critical');
+  chrome.action.setBadgeBackgroundColor({ color: hasCritical ? '#b91c1c' : '#b45309' });
+  chrome.action.setBadgeText({ text: String(alerts.length > 99 ? '99+' : alerts.length) });
+}
+
+async function fetchLatestRowsIfSignedIn(config) {
+  if (!config?.spreadsheetId) return null;
+  const token = await getSilentToken();
+  if (!token) return null;
+  const range = encodeURIComponent(escapeTab(config.applicationsTabName || 'Applications') + '!A2:U');
+  const res = await fetch(
+    SHEETS_API + '/' + encodeURIComponent(config.spreadsheetId) + '/values/' + range,
+    { headers: { Authorization: 'Bearer ' + token } }
+  );
+  if (!res.ok) return null;
+  const data = await res.json();
+  const rows = Array.isArray(data.values) ? data.values.filter((r) => r && r.length) : [];
+  await setStorage({ jobvaultCachedJobs: rows });
+  return rows;
+}
+
+async function checkAlerts(forceNotify = false) {
+  const store = await getStorage([
+    'jobvaultConfig',
+    'jobvaultCachedJobs',
+    'jobvaultNotifiedAt',
+    'jobvaultNotifTargets',
+    'jobvaultAlertPrefs',
+  ]);
+  const config = store.jobvaultConfig || {};
+  const prefs = store.jobvaultAlertPrefs || { enabled: true, intervalMinutes: 30 };
+
+  const liveRows = await fetchLatestRowsIfSignedIn(config);
+  const rows = liveRows || store.jobvaultCachedJobs || [];
+  const nowMs = Date.now();
+
+  const alerts = [];
+  for (const row of rows) {
+    const alert = evaluateRowAlert(row, nowMs);
+    if (alert) alerts.push(alert);
+  }
+
+  updateBadge(alerts);
+
+  if (prefs.enabled === false && !forceNotify) {
+    return { alertCount: alerts.length, notified: 0 };
+  }
+
+  const notifiedAt = store.jobvaultNotifiedAt || {};
+  const targets = store.jobvaultNotifTargets || {};
+  let notifiedCount = 0;
+
+  for (const alert of alerts) {
+    const lastTs = Number(notifiedAt[alert.key] || 0);
+    if (!forceNotify && nowMs - lastTs < alert.repeatEveryMs) {
+      continue;
+    }
+    const notifId = 'jv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    const fallbackSheetUrl = config.spreadsheetId
+      ? 'https://docs.google.com/spreadsheets/d/' + config.spreadsheetId + '/edit'
+      : '';
+    const targetUrl = /^https?:\\/\\//i.test(alert.url || '') ? alert.url : fallbackSheetUrl;
+    if (targetUrl) targets[notifId] = targetUrl;
+
+    chrome.notifications.create(notifId, {
+      type: 'basic',
+      iconUrl: 'icons/icon128.png',
+      title: alert.title,
+      message: alert.message,
+      priority: alert.severity === 'critical' ? 2 : 1,
+      requireInteraction: alert.severity === 'critical',
+    });
+
+    notifiedAt[alert.key] = nowMs;
+    notifiedCount += 1;
+    if (notifiedCount >= 3 && !forceNotify) break;
+  }
+
+  await setStorage({ jobvaultNotifiedAt: notifiedAt, jobvaultNotifTargets: targets });
+  return { alertCount: alerts.length, notified: notifiedCount };
+}
+
+async function scheduleAlarm() {
+  const store = await getStorage(['jobvaultAlertPrefs']);
+  const intervalMinutes = Math.max(15, Number(store.jobvaultAlertPrefs?.intervalMinutes) || 30);
+  chrome.alarms.clear(ALARM_NAME, () => {
+    chrome.alarms.create(ALARM_NAME, { periodInMinutes: intervalMinutes, delayInMinutes: 1 });
+  });
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const store = await getStorage(['jobvaultConfig', 'jobvaultAlertPrefs']);
+  if (!store.jobvaultConfig) {
+    await setStorage({ jobvaultConfig: { apiBaseUrl: DEFAULT_API_BASE } });
+  }
+  if (!store.jobvaultAlertPrefs) {
+    await setStorage({ jobvaultAlertPrefs: { enabled: true, intervalMinutes: 30 } });
+  }
+  await scheduleAlarm();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  scheduleAlarm();
+  checkAlerts(false);
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === ALARM_NAME) {
+    checkAlerts(false);
+  }
+});
+
+chrome.notifications.onClicked.addListener(async (notifId) => {
+  const store = await getStorage(['jobvaultNotifTargets']);
+  const targets = store.jobvaultNotifTargets || {};
+  const url = targets[notifId];
+  if (url && /^https?:\\/\\//i.test(url)) {
+    chrome.tabs.create({ url });
+  }
+  chrome.notifications.clear(notifId);
+});
+
+chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
+  if (message?.type !== 'JOBVAULT_CONNECT_SESSION') {
+    return false;
+  }
+  getStorage(['jobvaultConfig', 'jobvaultAccountSheets']).then(async (store) => {
+    try {
+      const cfg = store.jobvaultConfig || {};
+      const allowedBase = String(cfg.apiBaseUrl || DEFAULT_API_BASE);
+      const expectedOrigin = new URL(allowedBase).origin;
+      const senderOrigin = sender.url ? new URL(sender.url).origin : '';
+      if (!senderOrigin || senderOrigin !== expectedOrigin) {
+        sendResponse({ ok: false, error: 'Origin mismatch.' });
+        return;
+      }
+      const token = String(message.accessToken || '').trim();
+      if (!token || token.length < 20) {
+        sendResponse({ ok: false, error: 'Missing Google sign-in token.' });
+        return;
+      }
+      const expiresIn = Math.max(60, Number(message.expiresIn || 3500) - 60);
+      const email = String(message.email || '').trim();
+      await setStorage({
+        jobvaultAuthSession: {
+          accessToken: token,
+          expiresAt: Date.now() + expiresIn * 1000,
+          email,
+        },
+      });
+
+      const nextConfig = { ...cfg, apiBaseUrl: allowedBase };
+      const accountSheets = store.jobvaultAccountSheets || {};
+      if (message.spreadsheetId) {
+        const sid = String(message.spreadsheetId).trim();
+        nextConfig.spreadsheetId = sid;
+        if (message.applicationsTabName) {
+          nextConfig.applicationsTabName = String(message.applicationsTabName).trim();
+        }
+        if (message.profileTabName) {
+          nextConfig.profileTabName = String(message.profileTabName).trim();
+        }
+        if (email) accountSheets[email] = sid;
+      }
+      await setStorage({ jobvaultConfig: nextConfig, jobvaultAccountSheets: accountSheets });
+      checkAlerts(false);
+      sendResponse({ ok: true });
+    } catch (err) {
+      sendResponse({ ok: false, error: err?.message || 'Failed to save session.' });
+    }
+  });
+  return true;
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === 'JOBVAULT_CHECK_ALERTS') {
+    checkAlerts(Boolean(message.force))
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ error: err?.message || 'Alert check failed.' }));
+    return true;
+  }
+  if (message?.type === 'JOBVAULT_RESCHEDULE_ALARM') {
+    scheduleAlarm().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (message?.type === 'JOBVAULT_TEST_NOTIFICATION') {
+    chrome.notifications.create('jv_test_' + Date.now(), {
+      type: 'basic',
+      iconUrl: 'icons/icon128.png',
+      title: 'JobVault payment alert test',
+      message: 'Notifications are active. You will be reminded repeatedly before any 72-hour unpaid payment deadline.',
+      priority: 2,
+    });
+    sendResponse({ ok: true });
+    return true;
+  }
+  return false;
+});
+`;
+}
+
+function buildContentJs(): string {
+  return `function matchFieldKey(el) {
+  const labelEl = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+  const wrappedLabel = el.closest ? el.closest('label') : null;
+  const parts = [
+    el.getAttribute('name') || '',
+    el.getAttribute('id') || '',
+    el.getAttribute('placeholder') || '',
+    el.getAttribute('aria-label') || '',
+    labelEl ? labelEl.textContent || '' : '',
+    wrappedLabel ? wrappedLabel.textContent || '' : ''
+  ];
+  const hay = parts.join(' ').toLowerCase();
+
+  if (/(father|pita)/.test(hay)) return 'fatherName';
+  if (/(mother|mata)/.test(hay)) return 'motherName';
+  if (/(date\\s*of\\s*birth|\\bdob\\b|birth\\s*date)/.test(hay)) return 'dateOfBirth';
+  if (/(national\\s*id|\\bnid\\b|id\\s*card)/.test(hay)) return 'nidNumber';
+  if (/(present|current|mailing).*(address)/.test(hay)) return 'presentAddress';
+  if (/(permanent).*(address)/.test(hay)) return 'permanentAddress';
+  if (/e-?mail/.test(hay)) return 'email';
+  if (/(mobile|phone|contact\\s*no|cell)/.test(hay)) return 'phone';
+  if (/nationality|citizen/.test(hay)) return 'nationality';
+  if (/gender|\\bsex\\b/.test(hay)) return 'gender';
+  if (/quota/.test(hay)) return 'quota';
+  if (/skill/.test(hay)) return 'skills';
+  if (/ssc.*(gpa|cgpa|result)/.test(hay)) return 'sscGpa';
+  if (/ssc.*board/.test(hay)) return 'sscBoard';
+  if (/ssc.*year/.test(hay)) return 'sscYear';
+  if (/hsc.*(gpa|cgpa|result)/.test(hay)) return 'hscGpa';
+  if (/hsc.*board/.test(hay)) return 'hscBoard';
+  if (/hsc.*year/.test(hay)) return 'hscYear';
+  if (/(grad|bachelor|honours|bsc|bba|ba).*(cgpa|gpa|result)/.test(hay)) return 'graduationCgpa';
+  if (/(grad|bachelor|honours|bsc|bba|ba).*(univ|instit)/.test(hay)) return 'graduationUniversity';
+  if (/(grad|bachelor|honours|bsc|bba|ba).*year/.test(hay)) return 'graduationYear';
+  if (/(master|msc|mba|ma).*(cgpa|gpa|result)/.test(hay)) return 'mastersCgpa';
+  if (/(master|msc|mba|ma).*(univ|instit)/.test(hay)) return 'mastersUniversity';
+  if (/(master|msc|mba|ma).*year/.test(hay)) return 'mastersYear';
+  if (/(applicant|candidate|full)?\\s*name/.test(hay) && !/(user|org|company|post|bank|father|mother)/.test(hay)) return 'fullName';
+  return null;
+}
+
+function fillElement(el, value) {
+  if (!value) return false;
+  if (el.tagName === 'SELECT') {
+    const target = String(value).toLowerCase();
+    for (const opt of el.options) {
+      if (opt.text.toLowerCase().includes(target) || opt.value.toLowerCase() === target) {
+        el.value = opt.value;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.style.outline = '2px solid #0f766e';
+        return true;
+      }
+    }
+    return false;
+  }
+  const type = (el.getAttribute('type') || 'text').toLowerCase();
+  if (type === 'password' || type === 'hidden' || type === 'file' || type === 'submit' || type === 'button') {
+    return false;
+  }
+  const setter = Object.getOwnPropertyDescriptor(
+    el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,
+    'value'
+  )?.set;
+  if (setter) setter.call(el, value);
+  else el.value = value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  el.style.outline = '2px solid #0f766e';
+  return true;
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === 'JOBVAULT_AUTOFILL' && message.profile) {
+    const fields = document.querySelectorAll('input, textarea, select');
+    let filledCount = 0;
+    for (const el of fields) {
+      if (el.disabled || el.readOnly) continue;
+      const key = matchFieldKey(el);
+      if (key && message.profile[key]) {
+        if (fillElement(el, message.profile[key])) {
+          filledCount += 1;
+        }
+      }
+    }
+    sendResponse({ filledCount });
+    return true;
+  }
+  return false;
+});
+`;
+}
+
+function buildPopupJs(defaults: {
+  apiBaseUrl: string;
+  spreadsheetId: string;
+  applicationsTabName: string;
+  profileTabName: string;
+  profile: AutofillProfile;
+  useNativeChromeOAuth: boolean;
+}): string {
+  return `const DEFAULTS = ${JSON.stringify(defaults, null, 2)};
+const HEADERS = ${JSON.stringify([...APPLICATION_HEADERS])};
+const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
+const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
+const PAYMENT_WINDOW_HOURS = 72;
+
+let config = { ...DEFAULTS };
+let cachedProfile = { ...(DEFAULTS.profile || {}) };
+let alertPrefs = { enabled: true, intervalMinutes: 30 };
+let accessToken = null;
+let userEmail = '';
+let loadedJobs = [];
+let extractedPosts = [];
+let lastExtractedCircular = null;
+let pendingHandoffUrl = '';
+
+const $ = (id) => document.getElementById(id);
+
+function showFeedback(boxId, msgId, text, tone = 'ok') {
+  const box = $(boxId);
+  const el = $(msgId);
+  if (!text) {
+    box.classList.add('hidden');
+    el.textContent = '';
+    return;
+  }
+  el.textContent = text;
+  box.classList.remove('hidden', 'error', 'warning');
+  if (tone === 'error') box.classList.add('error');
+  if (tone === 'warning') box.classList.add('warning');
+}
+
+function setGateNote(text, isError = false) {
+  const el = $('gateStatus');
+  if (!text) {
+    el.classList.add('hidden');
+    el.textContent = '';
+    return;
+  }
+  el.textContent = text;
+  el.classList.remove('hidden');
+  el.classList.toggle('error', isError);
+}
+
+function escapeTab(title) {
+  return "'" + String(title || 'Applications').replace(/'/g, "''") + "'";
+}
+
+function getStorage(keys) {
+  return new Promise((resolve) => chrome.storage.local.get(keys, (res) => resolve(res || {})));
+}
+
+function setStorage(data) {
+  return new Promise((resolve) => chrome.storage.local.set(data, resolve));
+}
+
+function removeStorage(keys) {
+  return new Promise((resolve) => chrome.storage.local.remove(keys, resolve));
+}
+
+function getNativeChromeToken(interactive) {
+  return new Promise((resolve, reject) => {
+    chrome.identity.getAuthToken({ interactive }, (token) => {
+      if (chrome.runtime.lastError || !token) {
+        reject(new Error(chrome.runtime.lastError?.message || 'Google sign-in was cancelled.'));
+        return;
+      }
+      resolve({ accessToken: token, expiresIn: 3500 });
+    });
+  });
+}
+
+async function signInInteractive() {
+  if (DEFAULTS.useNativeChromeOAuth) {
+    const result = await getNativeChromeToken(true);
+    const expiresAt = Date.now() + Math.max(60, Number(result.expiresIn) - 60) * 1000;
+    await setStorage({ jobvaultAuthSession: { accessToken: result.accessToken, expiresAt } });
+    return result.accessToken;
+  }
+  const base = (config.apiBaseUrl || DEFAULTS.apiBaseUrl).replace(/\\/+$/, '');
+  const connectUrl = base + '/?ext_connect=1&ext_id=' + encodeURIComponent(chrome.runtime.id);
+  chrome.tabs.create({ url: connectUrl });
+  return null;
+}
+
+async function restoreStoredToken() {
+  const store = await getStorage(['jobvaultAuthSession']);
+  const session = store.jobvaultAuthSession;
+  if (session?.accessToken && Number(session.expiresAt || 0) > Date.now() + 30000) {
+    return String(session.accessToken);
+  }
+  if (DEFAULTS.useNativeChromeOAuth) {
+    const res = await getNativeChromeToken(false);
+    const expiresAt = Date.now() + Math.max(60, Number(res.expiresIn) - 60) * 1000;
+    await setStorage({ jobvaultAuthSession: { accessToken: res.accessToken, expiresAt } });
+    return res.accessToken;
+  }
+  throw new Error('No active session');
+}
+
+function clearAuthToken(token) {
+  return new Promise((resolve) => {
+    if (DEFAULTS.useNativeChromeOAuth && token) {
+      chrome.identity.removeCachedAuthToken({ token }, () => resolve());
+    } else {
+      resolve();
+    }
+  });
+}
+
+async function apiFetch(url, init = {}) {
+  if (!accessToken) throw new Error('Please sign in with Google first.');
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: 'Bearer ' + accessToken,
+      'Content-Type': 'application/json',
+      ...(init.headers || {}),
+    },
+  });
+  if (res.status === 401) {
+    await clearAuthToken(accessToken);
+    await removeStorage(['jobvaultAuthSession']);
+    accessToken = null;
+    showSignedOut('Your Google session expired. Please sign in again.', true);
+    throw new Error('Session expired.');
+  }
+  if (!res.ok) {
+    let msg = 'Google API error (' + res.status + ')';
+    try {
+      const body = await res.json();
+      if (body?.error?.message) msg = body.error.message;
+    } catch (_) {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+function showSignedOut(notice = '', isError = false) {
+  $('authGate').classList.remove('hidden');
+  $('appShell').classList.add('hidden');
+  $('headerActions').classList.add('hidden');
+  $('accountLabel').textContent = 'Personal Job Tracker';
+  setGateNote(notice, isError);
+}
+
+function showSignedIn() {
+  $('authGate').classList.add('hidden');
+  $('appShell').classList.remove('hidden');
+  $('headerActions').classList.remove('hidden');
+}
+
+async function fetchUserEmail() {
+  try {
+    const info = await apiFetch('https://oauth2.googleapis.com/tokeninfo?access_token=' + encodeURIComponent(accessToken));
+    userEmail = String(info.email || '');
+  } catch (_) {
+    userEmail = '';
+  }
+}
+
+async function createPersonalVaultSheet(title = 'Personal Job Vault') {
+  const created = await apiFetch(SHEETS_API, {
+    method: 'POST',
+    body: JSON.stringify({
+      properties: { title },
+      sheets: [
+        { properties: { title: 'Applications', index: 0, gridProperties: { frozenRowCount: 1, columnCount: HEADERS.length } } },
+        { properties: { title: 'AutofillProfile', index: 1, gridProperties: { frozenRowCount: 1, columnCount: 2 } } },
+      ],
+    }),
+  });
+  const spreadsheetId = String(created.spreadsheetId);
+  const appsSheetId = Number(created.sheets?.[0]?.properties?.sheetId ?? 0);
+  const profileSheetId = Number(created.sheets?.[1]?.properties?.sheetId ?? 1);
+
+  await apiFetch(SHEETS_API + '/' + encodeURIComponent(spreadsheetId) + '/values:batchUpdate', {
+    method: 'POST',
+    body: JSON.stringify({
+      valueInputOption: 'RAW',
+      data: [
+        { range: "'Applications'!A1:U1", values: [HEADERS] },
+        { range: "'AutofillProfile'!A1:B1", values: [['Field', 'Value']] },
+      ],
+    }),
+  });
+
+  await apiFetch(SHEETS_API + '/' + encodeURIComponent(spreadsheetId) + ':batchUpdate', {
+    method: 'POST',
+    body: JSON.stringify({
+      requests: [
+        {
+          repeatCell: {
+            range: { sheetId: appsSheetId, startRowIndex: 0, endRowIndex: 1 },
+            cell: { userEnteredFormat: { backgroundColor: { red: 0.06, green: 0.46, blue: 0.43 }, textFormat: { foregroundColor: { red: 1, green: 1, blue: 1 }, bold: true } } },
+            fields: 'userEnteredFormat(backgroundColor,textFormat)',
+          },
+        },
+        {
+          repeatCell: {
+            range: { sheetId: profileSheetId, startRowIndex: 0, endRowIndex: 1 },
+            cell: { userEnteredFormat: { backgroundColor: { red: 0.06, green: 0.46, blue: 0.43 }, textFormat: { foregroundColor: { red: 1, green: 1, blue: 1 }, bold: true } } },
+            fields: 'userEnteredFormat(backgroundColor,textFormat)',
+          },
+        },
+        {
+          setBasicFilter: { filter: { range: { sheetId: appsSheetId, startRowIndex: 0, startColumnIndex: 0, endColumnIndex: HEADERS.length } } },
+        },
+      ],
+    }),
+  });
+
+  return { spreadsheetId, applicationsTabName: 'Applications', profileTabName: 'AutofillProfile' };
+}
+
+async function ensureUserPersonalSheet() {
+  const store = await getStorage(['jobvaultAccountSheets']);
+  const accountSheets = store.jobvaultAccountSheets || {};
+  const knownId = (userEmail && accountSheets[userEmail]) || config.spreadsheetId || '';
+
+  if (knownId) {
+    try {
+      const meta = await apiFetch(
+        SHEETS_API + '/' + encodeURIComponent(knownId) + '?fields=spreadsheetId,properties.title,sheets(properties(title))'
+      );
+      const titles = (meta.sheets || []).map((s) => s.properties?.title).filter(Boolean);
+      config.spreadsheetId = meta.spreadsheetId;
+      config.applicationsTabName = titles.find((t) => t.toLowerCase() === 'applications') || titles[0] || 'Applications';
+      config.profileTabName = titles.find((t) => t.toLowerCase().includes('profile')) || 'AutofillProfile';
+      await persistAccountSheet(config.spreadsheetId, meta.properties?.title || 'Personal Job Vault');
+      return;
+    } catch (_) {}
+  }
+
+  const q = encodeURIComponent("mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false");
+  const list = await apiFetch(DRIVE_API + '?q=' + q + '&orderBy=modifiedTime%20desc&pageSize=10&fields=files(id,name)');
+  const files = Array.isArray(list.files) ? list.files : [];
+  const existing = files.find((f) => /job\\s*vault/i.test(f.name || '')) || files[0];
+
+  if (existing?.id) {
+    const meta = await apiFetch(
+      SHEETS_API + '/' + encodeURIComponent(existing.id) + '?fields=spreadsheetId,properties.title,sheets(properties(title))'
+    );
+    const titles = (meta.sheets || []).map((s) => s.properties?.title).filter(Boolean);
+    config.spreadsheetId = meta.spreadsheetId;
+    config.applicationsTabName = titles.find((t) => t.toLowerCase() === 'applications') || titles[0] || 'Applications';
+    config.profileTabName = titles.find((t) => t.toLowerCase().includes('profile')) || 'AutofillProfile';
+    await persistAccountSheet(config.spreadsheetId, existing.name || 'Personal Job Vault');
+    return;
+  }
+
+  $('accountLabel').textContent = 'Creating personal Google Sheet...';
+  const created = await createPersonalVaultSheet('Personal Job Vault');
+  config.spreadsheetId = created.spreadsheetId;
+  config.applicationsTabName = created.applicationsTabName;
+  config.profileTabName = created.profileTabName;
+  await persistAccountSheet(config.spreadsheetId, 'Personal Job Vault');
+}
+
+async function persistAccountSheet(spreadsheetId, title) {
+  const store = await getStorage(['jobvaultAccountSheets']);
+  const accountSheets = store.jobvaultAccountSheets || {};
+  if (userEmail) accountSheets[userEmail] = spreadsheetId;
+  await setStorage({ jobvaultConfig: config, jobvaultAccountSheets: accountSheets });
+  $('cfgSheetId').value = config.spreadsheetId || '';
+  $('cfgAppsTab').value = config.applicationsTabName || 'Applications';
+  $('cfgProfileTab').value = config.profileTabName || 'AutofillProfile';
+  $('accountLabel').textContent = userEmail ? userEmail : title;
+}
+
+function getPaymentCountdown(row) {
+  const status = String(row[13] || 'Studying');
+  const pay = String(row[14] || 'Unpaid');
+  const updatedAt = String(row[19] || '');
+  const appliedAt = String(row[20] || '');
+  if (pay === 'Paid' || status === 'Paid & Confirmed' || status === 'Admit Card Ready' || status === 'Exam Done' || status === 'Expired') {
+    return null;
+  }
+  if (status !== 'Applied - Payment Pending' && pay !== 'Pending' && !appliedAt) return null;
+  const anchor = new Date(appliedAt || updatedAt).getTime();
+  if (Number.isNaN(anchor)) return null;
+  const diffMs = anchor + PAYMENT_WINDOW_HOURS * 3600000 - Date.now();
+  if (diffMs <= 0) return { label: '72h limit expired — check portal!', critical: true };
+  const h = Math.floor(diffMs / 3600000);
+  const m = Math.floor((diffMs % 3600000) / 60000);
+  return { label: h + 'h ' + m + 'm left to pay', critical: h <= 12 };
+}
+
+function updateStatsAndAlerts() {
+  let unpaid = 0;
+  let keys = 0;
+  const urgentItems = [];
+
+  for (const item of loadedJobs) {
+    const r = item.row;
+    if (String(r[16] || '').trim() || String(r[17] || '').trim()) keys += 1;
+    const pay = getPaymentCountdown(r);
+    if (pay) {
+      unpaid += 1;
+      urgentItems.push({ text: (r[2] || 'Job') + ' — ' + pay.label, critical: pay.critical });
+      continue;
+    }
+    const status = String(r[13] || 'Studying');
+    const endDate = String(r[8] || '').trim();
+    if (status === 'Studying' && /^\\d{4}-\\d{2}-\\d{2}$/.test(endDate)) {
+      const days = Math.ceil((new Date(endDate + 'T23:59:59').getTime() - Date.now()) / 86400000);
+      if (days >= 0 && days <= 3) {
+        urgentItems.push({ text: (r[2] || 'Job') + ' — ' + (days === 0 ? 'closes today!' : 'closes in ' + days + 'd'), critical: days <= 1 });
+      }
+    }
+  }
+
+  $('statTotal').textContent = String(loadedJobs.length);
+  $('statUnpaid').textContent = String(unpaid);
+  $('statKeys').textContent = String(keys);
+
+  const badge = $('bellBadge');
+  if (urgentItems.length > 0) {
+    badge.textContent = String(urgentItems.length > 9 ? '9+' : urgentItems.length);
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+
+  const banner = $('alertBanner');
+  banner.textContent = '';
+  if (!urgentItems.length) {
+    banner.classList.add('hidden');
+    return;
+  }
+  const hasCritical = urgentItems.some((x) => x.critical);
+  banner.classList.toggle('warning', !hasCritical);
+  banner.classList.remove('hidden');
+  const title = document.createElement('strong');
+  title.textContent = urgentItems.length + ' reminder(s): ';
+  banner.appendChild(title);
+  banner.appendChild(document.createTextNode(urgentItems.slice(0, 2).map((x) => x.text).join(' · ')));
+}
+
+function renderProfilePreview() {
+  const box = $('profilePreview');
+  box.textContent = '';
+  const items = [
+    ['Full Name', cachedProfile.fullName],
+    ['Email', cachedProfile.email],
+    ['Phone', cachedProfile.phone],
+    ['NID', cachedProfile.nidNumber],
+    ['DOB', cachedProfile.dateOfBirth],
+  ].filter((pair) => pair[1]);
+
+  if (!items.length) {
+    box.textContent = 'No autofill profile loaded yet. Save your details in the JobVault web app and click Sync.';
+    return;
+  }
+  for (const [label, value] of items) {
+    const row = document.createElement('div');
+    row.className = 'profile-row';
+    const k = document.createElement('span');
+    k.className = 'profile-key';
+    k.textContent = label;
+    const v = document.createElement('span');
+    v.className = 'profile-val';
+    v.textContent = value;
+    row.appendChild(k);
+    row.appendChild(v);
+    box.appendChild(row);
+  }
+}
+
+function fillExtractedForm(data) {
+  $('extOrg').value = data.organization || '';
+  $('extPost').value = data.postName || '';
+  $('extGrade').value = data.grade || '';
+  $('extSalary').value = data.salary || '';
+  $('extStart').value = data.startDate || '';
+  $('extEnd').value = data.endDate || '';
+  $('extQual').value = data.qualifications || '';
+  $('extUrl').value = data.applyUrl || '';
+  $('extFee').value = data.applicationFee || '';
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function loadJobs() {
+  if (!config.spreadsheetId) return;
+  const range = encodeURIComponent(escapeTab(config.applicationsTabName) + '!A2:U');
+  const data = await apiFetch(SHEETS_API + '/' + encodeURIComponent(config.spreadsheetId) + '/values/' + range);
+  const rows = Array.isArray(data.values) ? data.values : [];
+  loadedJobs = rows.map((row, i) => ({ row, rowNumber: i + 2 })).filter((x) => x.row?.length);
+  await setStorage({ jobvaultCachedJobs: loadedJobs.map((x) => x.row) });
+
+  const sel = $('jobSelect');
+  sel.textContent = '';
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = loadedJobs.length ? 'Select a job application...' : 'No jobs saved yet';
+  sel.appendChild(placeholder);
+  loadedJobs.forEach((item, idx) => {
+    const opt = document.createElement('option');
+    opt.value = String(idx);
+    const pay = getPaymentCountdown(item.row);
+    opt.textContent = (item.row[2] || 'Untitled') + ' — ' + (item.row[1] || '') + (pay ? ' [UNPAID]' : '');
+    sel.appendChild(opt);
+  });
+  updateStatsAndAlerts();
+}
+
+async function syncProfileSilent() {
+  if (!config.spreadsheetId) return;
+  try {
+    const range = encodeURIComponent(escapeTab(config.profileTabName) + '!A2:B100');
+    const data = await apiFetch(SHEETS_API + '/' + encodeURIComponent(config.spreadsheetId) + '/values/' + range);
+    const next = {};
+    for (const row of data.values || []) {
+      if (row?.[0]) next[String(row[0]).trim()] = String(row[1] ?? '');
+    }
+    if (Object.keys(next).length) {
+      cachedProfile = next;
+      await setStorage({ jobvaultProfile: next });
+      renderProfilePreview();
+    }
+  } catch (_) {}
+}
+
+async function completeLoginBootstrap() {
+  showSignedIn();
+  await fetchUserEmail();
+  await ensureUserPersonalSheet();
+  await Promise.all([loadJobs(), syncProfileSilent()]);
+  chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: false });
+}
+
+function updateDropzoneLabel() {
+  const file = $('pdfFileInput').files?.[0];
+  const dz = $('dropzone');
+  if (file) {
+    dz.classList.add('has-file');
+    $('dropTitle').textContent = file.name;
+    $('dropSub').textContent = (file.size / 1024 / 1024).toFixed(2) + ' MB · Ready to extract';
+    $('clearFileBtn').classList.remove('hidden');
+  } else {
+    dz.classList.remove('has-file');
+    $('dropTitle').textContent = 'Click to upload PDF or image';
+    $('dropSub').textContent = 'English or Bangla circular · Max 14 MB';
+    $('clearFileBtn').classList.add('hidden');
+  }
+}
+
+async function init() {
+  const stored = await getStorage(['jobvaultConfig', 'jobvaultProfile', 'jobvaultAlertPrefs']);
+  if (stored.jobvaultConfig) {
+    config = { ...DEFAULTS, ...stored.jobvaultConfig, apiBaseUrl: stored.jobvaultConfig.apiBaseUrl || DEFAULTS.apiBaseUrl };
+  }
+  if (stored.jobvaultProfile) cachedProfile = { ...cachedProfile, ...stored.jobvaultProfile };
+  if (stored.jobvaultAlertPrefs) alertPrefs = { ...alertPrefs, ...stored.jobvaultAlertPrefs };
+
+  $('cfgApiUrl').value = config.apiBaseUrl || '';
+  $('cfgSheetId').value = config.spreadsheetId || '';
+  $('cfgAppsTab').value = config.applicationsTabName || 'Applications';
+  $('cfgProfileTab').value = config.profileTabName || 'AutofillProfile';
+  $('cfgAlertsEnabled').checked = alertPrefs.enabled !== false;
+  $('cfgCheckInterval').value = String(alertPrefs.intervalMinutes || 30);
+  $('extIdText').textContent = chrome.runtime.id;
+  renderProfilePreview();
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.jobvaultAuthSession?.newValue?.accessToken) {
+      const nextSession = changes.jobvaultAuthSession.newValue;
+      if (Number(nextSession.expiresAt || 0) > Date.now() + 30000 && !accessToken) {
+        accessToken = String(nextSession.accessToken);
+        getStorage(['jobvaultConfig']).then((s) => {
+          if (s.jobvaultConfig) config = { ...config, ...s.jobvaultConfig };
+          completeLoginBootstrap();
+        });
+      }
+    }
+  });
+
+  document.querySelectorAll('.tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      $('panel-' + btn.dataset.tab).classList.add('active');
+    });
+  });
+
+  $('gateSignInBtn').addEventListener('click', async () => {
+    $('gateSignInBtn').disabled = true;
+    try {
+      const token = await signInInteractive();
+      if (token) {
+        accessToken = token;
+        await completeLoginBootstrap();
+        setGateNote('');
+      } else {
+        setGateNote('Tab opened! Sign in with Google there and click Connect Extension.');
+      }
+    } catch (err) {
+      setGateNote(err.message, true);
+    } finally {
+      $('gateSignInBtn').disabled = false;
+    }
+  });
+
+  $('signOutBtn').addEventListener('click', async () => {
+    const oldToken = accessToken;
+    accessToken = null;
+    userEmail = '';
+    loadedJobs = [];
+    await clearAuthToken(oldToken);
+    await removeStorage(['jobvaultAuthSession']);
+    showSignedOut('Signed out. Sign in anytime to access your personal Sheet.');
+  });
+
+  $('openSheetBtn').addEventListener('click', () => {
+    if (config.spreadsheetId) {
+      chrome.tabs.create({ url: 'https://docs.google.com/spreadsheets/d/' + encodeURIComponent(config.spreadsheetId) + '/edit' });
+    }
+  });
+
+  $('openWebBtn').addEventListener('click', () => {
+    chrome.tabs.create({ url: config.apiBaseUrl || DEFAULTS.apiBaseUrl });
+  });
+
+  $('checkAlertsTopBtn').addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: true }, (res) => {
+      if (res?.error) showFeedback('scanFeedback', 'scanMsg', res.error, 'error');
+      else showFeedback('scanFeedback', 'scanMsg', 'Checked alerts: ' + (res?.alertCount ?? 0) + ' urgent item(s), sent ' + (res?.notified ?? 0) + ' notification(s).');
+    });
+  });
+
+  $('useTabUrlBtn').addEventListener('click', async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.url) $('pdfUrlInput').value = tab.url;
+  });
+
+  $('pdfFileInput').addEventListener('change', updateDropzoneLabel);
+  $('clearFileBtn').addEventListener('click', () => {
+    $('pdfFileInput').value = '';
+    updateDropzoneLabel();
+  });
+
+  $('quickManualBtn').addEventListener('click', () => {
+    $('extractedBox').classList.toggle('hidden');
+    if (!$('extUrl').value && $('pdfUrlInput').value.trim()) {
+      $('extUrl').value = $('pdfUrlInput').value.trim();
+    }
+  });
+
+  $('openInWebExtractBtn').addEventListener('click', () => {
+    const base = (config.apiBaseUrl || DEFAULTS.apiBaseUrl).replace(/\\/+$/, '');
+    const target = pendingHandoffUrl
+      ? base + '/?extract_url=' + encodeURIComponent(pendingHandoffUrl)
+      : base;
+    chrome.tabs.create({ url: target });
+  });
+
+  $('extractBtn').addEventListener('click', async () => {
+    $('openInWebExtractBtn').classList.add('hidden');
+    showFeedback('scanFeedback', 'scanMsg', '');
+    const file = $('pdfFileInput').files?.[0];
+    const pdfUrl = $('pdfUrlInput').value.trim();
+    pendingHandoffUrl = pdfUrl;
+    if (!file && !pdfUrl) {
+      showFeedback('scanFeedback', 'scanMsg', 'Upload a circular PDF/image or enter a PDF link first.', 'error');
+      return;
+    }
+    $('extractBtn').disabled = true;
+    $('extractBtn').textContent = 'Reading circular...';
+    try {
+      const payload = file
+        ? { pdfBase64: await fileToBase64(file), mimeType: file.type || 'application/pdf' }
+        : { pdfUrl };
+      const base = (config.apiBaseUrl || DEFAULTS.apiBaseUrl).replace(/\\/+$/, '');
+      const res = await fetch(base + '/api/extract-circular', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + accessToken,
+        },
+        body: JSON.stringify(payload),
+      });
+
+      // Safely detect HTML auth/preview proxy pages instead of throwing JSON parse errors
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const rawBody = await res.text();
+      const looksLikeHtml = contentType.includes('text/html') || /^\\s*<!doctype|^\\s*<html/i.test(rawBody);
+      if (looksLikeHtml) {
+        $('openInWebExtractBtn').classList.remove('hidden');
+        showFeedback(
+          'scanFeedback',
+          'scanMsg',
+          'This private preview link returned a webpage instead of API JSON. Click below to open this exact PDF directly inside the JobVault web app and extract it in one click.',
+          'warning'
+        );
+        return;
+      }
+
+      let json;
+      try {
+        json = JSON.parse(rawBody);
+      } catch (_) {
+        throw new Error('Server returned an unexpected response. Try opening it in the JobVault web app.');
+      }
+
+      if (!res.ok) throw new Error(json?.error || 'Extraction failed.');
+
+      lastExtractedCircular = json.extracted;
+      extractedPosts = Array.isArray(json.extracted.additionalPosts) ? json.extracted.additionalPosts : [];
+      fillExtractedForm(json.extracted);
+
+      const pickerWrap = $('postPickerWrap');
+      const picker = $('postPicker');
+      picker.textContent = '';
+      if (extractedPosts.length > 1) {
+        extractedPosts.forEach((p, idx) => {
+          const opt = document.createElement('option');
+          opt.value = String(idx);
+          opt.textContent = p.postName + (p.grade ? ' (' + p.grade + ')' : '');
+          picker.appendChild(opt);
+        });
+        pickerWrap.classList.remove('hidden');
+      } else {
+        pickerWrap.classList.add('hidden');
+      }
+
+      $('extractedBox').classList.remove('hidden');
+      showFeedback('scanFeedback', 'scanMsg', 'Details extracted! Review below and save to your Google Sheet.');
+    } catch (err) {
+      showFeedback('scanFeedback', 'scanMsg', err.message, 'error');
+    } finally {
+      $('extractBtn').disabled = false;
+      $('extractBtn').textContent = 'Extract Circular Details';
+    }
+  });
+
+  $('postPicker').addEventListener('change', (e) => {
+    const chosen = extractedPosts[Number(e.target.value)];
+    if (!chosen || !lastExtractedCircular) return;
+    $('extPost').value = chosen.postName || '';
+    $('extGrade').value = chosen.grade || '';
+    $('extSalary').value = chosen.salary || '';
+    $('extQual').value = chosen.qualifications || '';
+    $('extFee').value = chosen.applicationFee || lastExtractedCircular.applicationFee || '';
+  });
+
+  $('saveJobBtn').addEventListener('click', async () => {
+    const postName = $('extPost').value.trim();
+    if (!postName) {
+      showFeedback('scanFeedback', 'scanMsg', 'Post Name is required.', 'error');
+      return;
+    }
+    $('saveJobBtn').disabled = true;
+    try {
+      const nowIso = new Date().toISOString();
+      const status = $('extStatus').value;
+      const isApplied = status === 'Applied - Payment Pending' || status === 'Paid & Confirmed';
+      const id = 'JV-' + nowIso.slice(0, 10).replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+      const row = [
+        id,
+        $('extOrg').value.trim(),
+        postName,
+        lastExtractedCircular?.circularRef || '',
+        $('extGrade').value.trim(),
+        $('extSalary').value.trim(),
+        lastExtractedCircular?.vacancies || '',
+        $('extStart').value.trim(),
+        $('extEnd').value.trim(),
+        $('extQual').value.trim(),
+        lastExtractedCircular?.ageLimit || '',
+        $('extFee').value.trim(),
+        $('extUrl').value.trim(),
+        status,
+        status === 'Paid & Confirmed' ? 'Paid' : 'Unpaid',
+        '',
+        '',
+        '',
+        lastExtractedCircular?.admitCardHint || '',
+        nowIso,
+        isApplied ? nowIso : '',
+      ];
+      const range = encodeURIComponent(escapeTab(config.applicationsTabName) + '!A:U');
+      await apiFetch(
+        SHEETS_API + '/' + encodeURIComponent(config.spreadsheetId) + '/values/' + range + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
+        { method: 'POST', body: JSON.stringify({ values: [row] }) }
+      );
+      await loadJobs();
+      chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: false });
+      showFeedback('scanFeedback', 'scanMsg', status === 'Applied - Payment Pending' ? 'Saved! 72-hour payment alert timer started.' : 'Saved to Google Sheet as ' + id + '.');
+    } catch (err) {
+      showFeedback('scanFeedback', 'scanMsg', err.message, 'error');
+    } finally {
+      $('saveJobBtn').disabled = false;
+    }
+  });
+
+  $('syncProfileBtn').addEventListener('click', async () => {
+    try {
+      await syncProfileSilent();
+      showFeedback('fillFeedback', 'fillMsg', 'Autofill profile synced from Google Sheets.');
+    } catch (err) {
+      showFeedback('fillFeedback', 'fillMsg', err.message, 'error');
+    }
+  });
+
+  $('fillNowBtn').addEventListener('click', async () => {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id) throw new Error('No active browser tab found.');
+      const res = await chrome.tabs.sendMessage(tab.id, { type: 'JOBVAULT_AUTOFILL', profile: cachedProfile });
+      const count = res?.filledCount ?? 0;
+      showFeedback('fillFeedback', 'fillMsg', count > 0 ? 'Filled ' + count + ' matching field(s)!' : 'No matching fields found on this page.', count > 0 ? 'ok' : 'warning');
+    } catch (_) {
+      showFeedback('fillFeedback', 'fillMsg', 'Refresh the job portal tab and try again.', 'error');
+    }
+  });
+
+  $('loadJobsBtn').addEventListener('click', async () => {
+    try {
+      await loadJobs();
+      showFeedback('keysFeedback', 'keysMsg', 'Synced ' + loadedJobs.length + ' application(s).');
+    } catch (err) {
+      showFeedback('keysFeedback', 'keysMsg', err.message, 'error');
+    }
+  });
+
+  $('jobSelect').addEventListener('change', (e) => {
+    const val = e.target.value;
+    if (val === '') {
+      $('keyForm').classList.add('hidden');
+      return;
+    }
+    const item = loadedJobs[Number(val)];
+    if (!item) return;
+    const r = item.row;
+    $('keyStatus').value = r[13] || 'Studying';
+    $('keyPayment').value = r[14] || 'Unpaid';
+    $('keyTxId').value = r[15] || '';
+    $('keyUserId').value = r[16] || '';
+    $('keyPassword').value = r[17] || '';
+    const timer = getPaymentCountdown(r);
+    const timerBox = $('keyTimerBox');
+    if (timer) {
+      timerBox.textContent = timer.label;
+      timerBox.classList.toggle('critical', timer.critical);
+      timerBox.classList.remove('hidden');
+    } else {
+      timerBox.classList.add('hidden');
+    }
+    $('keyForm').classList.remove('hidden');
+  });
+
+  $('updateKeyBtn').addEventListener('click', async () => {
+    const idx = $('jobSelect').value;
+    if (idx === '') return;
+    const item = loadedJobs[Number(idx)];
+    if (!item) return;
+    const nowIso = new Date().toISOString();
+    const updatedRow = [...item.row];
+    while (updatedRow.length < HEADERS.length) updatedRow.push('');
+    const nextStatus = $('keyStatus').value;
+    const nextPayment = $('keyPayment').value;
+    updatedRow[13] = nextStatus;
+    updatedRow[14] = nextPayment;
+    updatedRow[15] = $('keyTxId').value.trim();
+    updatedRow[16] = $('keyUserId').value.trim();
+    updatedRow[17] = $('keyPassword').value.trim();
+    updatedRow[19] = nowIso;
+    if ((nextStatus === 'Applied - Payment Pending' || nextStatus === 'Paid & Confirmed') && !updatedRow[20]) {
+      updatedRow[20] = nowIso;
+    }
+
+    try {
+      const range = encodeURIComponent(escapeTab(config.applicationsTabName) + '!A' + item.rowNumber + ':U' + item.rowNumber);
+      await apiFetch(
+        SHEETS_API + '/' + encodeURIComponent(config.spreadsheetId) + '/values/' + range + '?valueInputOption=RAW',
+        { method: 'PUT', body: JSON.stringify({ values: [updatedRow] }) }
+      );
+      item.row = updatedRow;
+      await setStorage({ jobvaultCachedJobs: loadedJobs.map((x) => x.row) });
+      updateStatsAndAlerts();
+      chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: false });
+      showFeedback('keysFeedback', 'keysMsg', nextPayment === 'Paid' ? 'Paid & keys saved! Payment alerts stopped.' : 'Updated row ' + item.rowNumber + ' in Google Sheets.');
+    } catch (err) {
+      showFeedback('keysFeedback', 'keysMsg', err.message, 'error');
+    }
+  });
+
+  $('testNotifyBtn').addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'JOBVAULT_TEST_NOTIFICATION' }, () => {
+      showFeedback('cfgFeedback', 'cfgMsg', 'Test notification sent.');
+    });
+  });
+
+  $('runAlertScanBtn').addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: true }, (res) => {
+      showFeedback('cfgFeedback', 'cfgMsg', 'Checked alerts: ' + (res?.alertCount ?? 0) + ' urgent, ' + (res?.notified ?? 0) + ' sent.');
+    });
+  });
+
+  $('createFreshSheetBtn').addEventListener('click', async () => {
+    try {
+      showFeedback('cfgFeedback', 'cfgMsg', 'Creating new Google Sheet...');
+      const created = await createPersonalVaultSheet('Personal Job Vault');
+      config.spreadsheetId = created.spreadsheetId;
+      config.applicationsTabName = created.applicationsTabName;
+      config.profileTabName = created.profileTabName;
+      await persistAccountSheet(config.spreadsheetId, 'Personal Job Vault');
+      await loadJobs();
+      showFeedback('cfgFeedback', 'cfgMsg', 'Switched to a fresh Personal Job Vault sheet.');
+    } catch (err) {
+      showFeedback('cfgFeedback', 'cfgMsg', err.message, 'error');
+    }
+  });
+
+  $('saveCfgBtn').addEventListener('click', async () => {
+    config = {
+      apiBaseUrl: $('cfgApiUrl').value.trim(),
+      spreadsheetId: $('cfgSheetId').value.trim(),
+      applicationsTabName: $('cfgAppsTab').value.trim() || 'Applications',
+      profileTabName: $('cfgProfileTab').value.trim() || 'AutofillProfile',
+    };
+    alertPrefs = {
+      enabled: $('cfgAlertsEnabled').checked,
+      intervalMinutes: Number($('cfgCheckInterval').value) || 30,
+    };
+    await setStorage({ jobvaultConfig: config, jobvaultAlertPrefs: alertPrefs });
+    chrome.runtime.sendMessage({ type: 'JOBVAULT_RESCHEDULE_ALARM' });
+    showFeedback('cfgFeedback', 'cfgMsg', 'Settings and reminder schedule saved.');
+  });
+
+  try {
+    accessToken = await restoreStoredToken();
+    await completeLoginBootstrap();
+  } catch (_) {
+    showSignedOut('');
+  }
+}
+
+document.addEventListener('DOMContentLoaded', init);
+`;
+}
+
+function buildReadme(options: ExtensionBuildOptions): string {
+  const dedicated = (options.chromeExtensionClientId || '').trim();
+  return `# JobVault Chrome Extension (v1.4)
+
+Redesigned Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, live 3-stat header, custom drag-and-drop PDF uploader, safe HTML/JSON detection with one-click web app extraction handoff, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
+
+## Pre-configured details
+- Server URL: ${options.apiBaseUrl}
+- Spreadsheet Mode: ${options.lockToMySheet && options.sheetMeta ? `Pre-linked to ${options.sheetMeta.spreadsheetId}` : 'Universal (auto-creates a personal "Personal Job Vault" Google Sheet inside each user\'s own Google Drive)'}
+- Sign-in Mode: ${dedicated ? 'Native Chrome Extension Client ID' : 'JobVault Web Connect Bridge'}
+
+## Install & Sign In
+1. Unzip this folder and open \`chrome://extensions\`.
+2. Enable **Developer mode** and click **Load unpacked**.
+3. Open **JobVault** and click **Sign in with Google** -> click **Connect Extension** in the opened tab.
+`;
+}
+
+export async function downloadChromeExtensionZip(options: ExtensionBuildOptions): Promise<void> {
+  const zip = new JSZip();
+  const [icon16, icon48, icon128] = await Promise.all([
+    generatePngIcon(16),
+    generatePngIcon(48),
+    generatePngIcon(128),
+  ]);
+
+  const useLockedSheet = Boolean(options.lockToMySheet && options.sheetMeta?.spreadsheetId);
+  const dedicatedExtClientId = (options.chromeExtensionClientId || '').trim();
+
+  zip.file('manifest.json', JSON.stringify(buildManifest(options), null, 2));
+  zip.file('popup.html', buildPopupHtml());
+  zip.file('popup.css', buildPopupCss());
+  zip.file('background.js', buildBackgroundJs(options.apiBaseUrl));
+  zip.file('content.js', buildContentJs());
+  zip.file(
+    'popup.js',
+    buildPopupJs({
+      apiBaseUrl: options.apiBaseUrl,
+      spreadsheetId: useLockedSheet ? options.sheetMeta!.spreadsheetId : '',
+      applicationsTabName: useLockedSheet ? options.sheetMeta!.applicationsTabName : 'Applications',
+      profileTabName: useLockedSheet ? options.sheetMeta!.profileTabName || 'AutofillProfile' : 'AutofillProfile',
+      profile: useLockedSheet ? options.profile : ({} as AutofillProfile),
+      useNativeChromeOAuth: Boolean(dedicatedExtClientId),
+    })
+  );
+  zip.file('README.md', buildReadme(options));
+  zip.file('icons/icon16.png', icon16);
+  zip.file('icons/icon48.png', icon48);
+  zip.file('icons/icon128.png', icon128);
+
+  const blob = await zip.generateAsync({ type: 'blob' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'jobvault-chrome-extension.zip';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
