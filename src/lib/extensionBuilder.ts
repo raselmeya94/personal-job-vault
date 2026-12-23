@@ -68,9 +68,9 @@ function buildManifest(options: ExtensionBuildOptions) {
   const manifest: Record<string, any> = {
     manifest_version: 3,
     name: 'JobVault — Personal Job Tracker',
-    version: '1.5.0',
+    version: '1.6.0',
     description:
-      'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, extract circular PDFs, autofill portals, store admit-card keys, and receive repeating 72-hour unpaid payment alerts.',
+      'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, extract circular PDFs in background with cancel & multi-select save, autofill portals, store admit-card keys, and receive repeating 72-hour unpaid payment alerts.',
     permissions: [
       'activeTab',
       'scripting',
@@ -278,6 +278,8 @@ function buildPopupHtml(): string {
             <button id="useTabUrlBtn" class="btn-soft" type="button">Use Tab</button>
           </div>
 
+          <div id="urlHint" class="field-hint hidden"></div>
+
           <div class="divider-or"><span>or upload file</span></div>
 
           <input id="pdfFileInput" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" class="hidden-file" />
@@ -290,31 +292,54 @@ function buildPopupHtml(): string {
           </label>
           <button id="clearFileBtn" class="link-clear hidden" type="button">Remove selected file</button>
 
-          <button id="extractBtn" class="btn-primary full mt" type="button">
-            <span>Extract Circular Details</span>
-          </button>
+          <div id="sourcePill" class="source-pill hidden"></div>
+
+          <div class="extract-actions mt">
+            <button id="extractBtn" class="btn-primary full" type="button">
+              <span>Extract Circular Details</span>
+            </button>
+            <button id="cancelExtractBtn" class="btn-danger-soft hidden" type="button">Cancel</button>
+          </div>
 
           <div id="scanFeedback" class="feedback hidden">
             <p id="scanMsg" class="feedback-text"></p>
-            <button id="openInWebExtractBtn" class="btn-amber full hidden" type="button">Open in JobVault Web App to Extract</button>
+            <div id="scanErrorActions" class="feedback-actions hidden">
+              <button id="openInWebExtractBtn" class="btn-amber full hidden" type="button">Open in JobVault Web App to Extract</button>
+            </div>
           </div>
         </div>
 
         <div id="extractedBox" class="card mt hidden">
           <div class="card-head">
-            <span class="card-title">Review extracted fields</span>
-            <button id="clearExtractBtn" class="text-btn" type="button">Clear</button>
+            <span id="extractedBoxTitle" class="card-title">Review extracted fields</span>
+            <button id="clearExtractBtn" class="text-btn" type="button">Clear extracted</button>
           </div>
-          <div id="postPickerWrap" class="hidden mt-sm">
-            <label class="field-label" for="postPicker">Select post from circular</label>
-            <select id="postPicker"></select>
+
+          <div id="postListSection" class="post-list-section hidden">
+            <div class="post-list-head">
+              <span id="postListSummary" class="post-list-summary">0 positions found</span>
+              <div class="post-list-controls">
+                <button id="selectUnsavedPostsBtn" class="mini-link-btn" type="button">Unsaved</button>
+                <button id="selectAllPostsBtn" class="mini-link-btn" type="button">All</button>
+                <button id="clearPostSelBtn" class="mini-link-btn" type="button">None</button>
+              </div>
+            </div>
+            <div id="postList" class="post-list"></div>
+            <button id="batchSaveBtn" class="btn-primary full mt-sm hidden" type="button">Save selected to Sheet</button>
           </div>
+
+          <div id="editingBanner" class="editing-banner hidden"></div>
+
           <div class="kv-grid">
             <label>Organization <input id="extOrg" type="text" /></label>
             <label>Post Name <input id="extPost" type="text" /></label>
             <div class="two-col">
               <label>Grade <input id="extGrade" type="text" /></label>
+              <label>Vacancies <input id="extVacancies" type="text" placeholder="e.g. 165" /></label>
+            </div>
+            <div class="two-col">
               <label>Salary <input id="extSalary" type="text" /></label>
+              <label>Application Fee <input id="extFee" type="text" /></label>
             </div>
             <div class="two-col">
               <label>Start Date <input id="extStart" type="text" placeholder="YYYY-MM-DD" /></label>
@@ -322,18 +347,16 @@ function buildPopupHtml(): string {
             </div>
             <label>Qualifications <textarea id="extQual" rows="2"></textarea></label>
             <label>Apply URL <input id="extUrl" type="url" /></label>
-            <div class="two-col">
-              <label>Application Fee <input id="extFee" type="text" /></label>
-              <label>Initial Status
-                <select id="extStatus">
-                  <option value="Studying">Studying</option>
-                  <option value="Applied - Payment Pending">Applied (Start 72h timer)</option>
-                  <option value="Paid & Confirmed">Paid &amp; Confirmed</option>
-                </select>
-              </label>
-            </div>
+            <label>Initial Status
+              <select id="extStatus">
+                <option value="Studying">Studying</option>
+                <option value="Applied - Payment Pending">Applied (Start 72h timer)</option>
+                <option value="Paid & Confirmed">Paid &amp; Confirmed</option>
+                <option value="Expired">Expired</option>
+              </select>
+            </label>
           </div>
-          <button id="saveJobBtn" class="btn-primary full mt" type="button">Save to Google Sheet</button>
+          <button id="saveJobBtn" class="btn-primary full mt" type="button">Save this post to Google Sheet</button>
         </div>
 
         <button id="quickManualBtn" class="btn-ghost full mt-sm" type="button">+ Add job details manually</button>
@@ -680,8 +703,7 @@ body {
 
 .url-row { display: flex; gap: 7px; align-items: center; }
 .input-with-icon { position: relative; flex: 1; min-width: 0; }
-.field-ico { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: #94a3b8; pointer-events: none; }
-.input-with-icon input { padding-left: 30px; }
+.field-ico { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: #94a3b8; pointer-events: none; z-index: 1; }
 
 input[type="text"], input[type="url"], select, textarea {
   width: 100%;
@@ -694,11 +716,134 @@ input[type="text"], input[type="url"], select, textarea {
   font-family: inherit;
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
+.input-with-icon input[type="url"],
+.input-with-icon input[type="text"],
+.input-with-icon input {
+  padding-left: 32px;
+}
 input:focus, select:focus, textarea:focus {
   outline: none;
   border-color: var(--teal);
   box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
 }
+.field-hint {
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #b45309;
+}
+.field-hint.error { color: #b91c1c; }
+.source-pill {
+  margin-top: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: #334155;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.extract-actions { display: flex; gap: 7px; align-items: stretch; }
+.btn-danger-soft {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.btn-danger-soft:hover { background: #fee2e2; }
+.post-list-section {
+  margin-top: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.post-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.post-list-summary { font-size: 11px; font-weight: 700; color: #334155; }
+.post-list-controls { display: flex; align-items: center; gap: 8px; }
+.mini-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--teal);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mini-link-btn:hover { text-decoration: underline; }
+.post-list {
+  max-height: 196px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+.post-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #ffffff;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.post-item.editing { border-color: var(--teal); background: var(--teal-soft); }
+.post-item.saved { border-color: #bbf7d0; background: #f0fdf4; }
+.post-item input[type="checkbox"] {
+  width: auto;
+  margin: 2px 0 0;
+  accent-color: var(--teal);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.post-item-body {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+.post-item-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+.post-item-title { font-size: 11.5px; font-weight: 600; color: var(--ink); line-height: 1.3; word-break: break-word; }
+.post-item-meta { margin-top: 2px; font-size: 10.5px; color: var(--muted); line-height: 1.3; }
+.post-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.post-tag.saved { background: #dcfce7; color: #166534; }
+.post-tag.editing { background: #ccfbf1; color: #115e59; }
+.editing-banner {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  font-size: 11px;
+  font-weight: 600;
+  color: #115e59;
+}
+.feedback-actions { margin-top: 6px; }
 
 .divider-or {
   display: flex;
@@ -1159,48 +1304,117 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
   return true;
 });
 
-async function runBackgroundExtract(payload, pdfUrl) {
+const EXTRACT_TIMEOUT_MS = 90000;
+let activeExtractController = null;
+let activeExtractRunId = '';
+
+function isRestrictedBrowserUrl(raw) {
+  return /^(chrome|chrome-extension|edge|about|view-source|devtools|brave):/i.test(String(raw || '').trim());
+}
+
+function isMediaOrPdfUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return /\\.(pdf|png|jpe?g|webp)(\\?|$)/i.test(u.pathname + u.search);
+  } catch (_) {
+    return /\\.(pdf|png|jpe?g|webp)(\\?|$)/i.test(String(raw || ''));
+  }
+}
+
+function isJobVaultAppUrl(raw, apiBase) {
+  try {
+    const target = new URL(raw);
+    const app = new URL(apiBase);
+    if (target.origin !== app.origin) return false;
+    return !isMediaOrPdfUrl(raw);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function setExtractError(error, opts = {}) {
+  await setStorage({
+    jobvaultExtractState: {
+      status: 'error',
+      runId: opts.runId || '',
+      error,
+      isHtmlError: Boolean(opts.isHtmlError),
+      sourceType: opts.sourceType || 'url',
+      fileName: opts.fileName || '',
+      pdfUrl: opts.pdfUrl || '',
+      extracted: null,
+      savedPostIndices: [],
+      updatedAt: Date.now(),
+    },
+  });
+}
+
+async function runBackgroundExtract(payload, pdfUrl, meta = {}) {
   const stored = await getStorage(['jobvaultConfig', 'jobvaultAuthSession']);
   const cfg = stored.jobvaultConfig || {};
   const session = stored.jobvaultAuthSession || {};
   const token = String(session.accessToken || '');
-  const base = String(cfg.apiBaseUrl || '').replace(/\\/+$/, '');
+  const base = String(cfg.apiBaseUrl || DEFAULT_API_BASE || '').replace(/\\/+$/, '');
+  const sourceType = meta.sourceType || (payload?.pdfBase64 ? 'file' : 'url');
+  const fileName = String(meta.fileName || '');
+  const cleanUrl = sourceType === 'url' ? String(pdfUrl || payload?.pdfUrl || '').trim() : '';
 
   if (!token || Number(session.expiresAt || 0) <= Date.now()) {
-    await setStorage({
-      jobvaultExtractState: {
-        status: 'error',
-        error: 'Your Google session expired. Please sign in again.',
-        isHtmlError: false,
-        pdfUrl: pdfUrl || '',
-        extracted: null,
-        updatedAt: Date.now(),
-      },
-    });
+    await setExtractError('Your Google session expired. Please sign in again.', { sourceType, fileName, pdfUrl: cleanUrl });
     return { ok: false, error: 'Session expired.' };
   }
 
   if (!base) {
-    await setStorage({
-      jobvaultExtractState: {
-        status: 'error',
-        error: 'Extraction server URL is missing in Settings.',
-        isHtmlError: false,
-        pdfUrl: pdfUrl || '',
-        extracted: null,
-        updatedAt: Date.now(),
-      },
-    });
+    await setExtractError('Extraction server URL is missing in Settings.', { sourceType, fileName, pdfUrl: cleanUrl });
     return { ok: false, error: 'Missing server URL.' };
   }
+
+  if (sourceType === 'url') {
+    if (!cleanUrl) {
+      await setExtractError('Please enter a circular PDF link or upload a file.', { sourceType, pdfUrl: '' });
+      return { ok: false, error: 'Missing URL.' };
+    }
+    if (isRestrictedBrowserUrl(cleanUrl)) {
+      await setExtractError('Browser internal pages cannot be extracted. Open a circular PDF link or upload the PDF file.', { sourceType, pdfUrl: cleanUrl });
+      return { ok: false, error: 'Restricted URL.' };
+    }
+    if (!/^https?:\\/\\//i.test(cleanUrl)) {
+      await setExtractError('Please enter a valid http:// or https:// circular PDF link.', { sourceType, pdfUrl: cleanUrl });
+      return { ok: false, error: 'Invalid URL.' };
+    }
+    if (isJobVaultAppUrl(cleanUrl, base)) {
+      await setExtractError('That URL is the JobVault web app itself, not a circular PDF. Switch to the circular PDF tab or upload the PDF file below.', { sourceType, pdfUrl: cleanUrl });
+      return { ok: false, error: 'App homepage URL.' };
+    }
+  }
+
+  if (activeExtractController) {
+    try { activeExtractController.abort(); } catch (_) {}
+    activeExtractController = null;
+  }
+
+  const runId = 'ext_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+  const controller = new AbortController();
+  activeExtractController = controller;
+  activeExtractRunId = runId;
+
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    try { controller.abort(); } catch (_) {}
+  }, EXTRACT_TIMEOUT_MS);
 
   await setStorage({
     jobvaultExtractState: {
       status: 'extracting',
+      runId,
       error: '',
       isHtmlError: false,
-      pdfUrl: pdfUrl || '',
+      sourceType,
+      fileName,
+      pdfUrl: cleanUrl,
       extracted: null,
+      savedPostIndices: [],
       startedAt: Date.now(),
       updatedAt: Date.now(),
     },
@@ -1214,23 +1428,22 @@ async function runBackgroundExtract(payload, pdfUrl) {
         Authorization: 'Bearer ' + token,
       },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
+
+    if (activeExtractRunId !== runId) {
+      return { ok: false, cancelled: true };
+    }
 
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
     const rawBody = await res.text();
     const looksLikeHtml = contentType.includes('text/html') || /^\\s*<!doctype|^\\s*<html/i.test(rawBody);
 
     if (looksLikeHtml) {
-      await setStorage({
-        jobvaultExtractState: {
-          status: 'error',
-          error: 'This private preview link returned a webpage instead of API JSON. Click below to open this exact PDF directly inside the JobVault web app and extract it in one click.',
-          isHtmlError: true,
-          pdfUrl: pdfUrl || '',
-          extracted: null,
-          updatedAt: Date.now(),
-        },
-      });
+      await setExtractError(
+        'This server link returned a webpage instead of API JSON. Click below to open this PDF directly in the JobVault web app and extract it.',
+        { runId, isHtmlError: true, sourceType, fileName, pdfUrl: cleanUrl }
+      );
       return { ok: false, isHtmlError: true };
     }
 
@@ -1238,57 +1451,121 @@ async function runBackgroundExtract(payload, pdfUrl) {
     try {
       json = JSON.parse(rawBody);
     } catch (_) {
-      throw new Error('Server returned an unexpected response. Try opening it in the JobVault web app.');
+      throw new Error('Server returned an unexpected response. Try downloading the PDF and uploading it directly.');
     }
 
     if (!res.ok) {
       throw new Error(json?.error || 'Extraction failed.');
     }
 
+    if (!json?.extracted) {
+      throw new Error('No job circular details were found. Make sure the link or file is a readable job circular PDF/image.');
+    }
+
     await setStorage({
       jobvaultExtractState: {
         status: 'done',
+        runId,
         error: '',
         isHtmlError: false,
-        pdfUrl: pdfUrl || '',
+        sourceType,
+        fileName,
+        pdfUrl: cleanUrl,
         extracted: json.extracted,
+        savedPostIndices: [],
         updatedAt: Date.now(),
       },
     });
+
+    const postCount = Array.isArray(json.extracted.additionalPosts) ? json.extracted.additionalPosts.length : 1;
+    const notifMsg = postCount > 1
+      ? postCount + ' positions found — First: ' + (json.extracted.postName || 'Job post') + '. Open JobVault to select and save.'
+      : (json.extracted.postName || 'Job details') + ' extracted. Open JobVault to review and save to your Sheet.';
 
     chrome.notifications.create('jv_extract_' + Date.now(), {
       type: 'basic',
       iconUrl: 'icons/icon128.png',
       title: 'JobVault — Circular ready',
-      message: (json.extracted?.postName || 'Job details') + ' extracted. Open JobVault to review and save to your Sheet.',
+      message: notifMsg,
       priority: 1,
     });
 
     return { ok: true, extracted: json.extracted };
   } catch (err) {
-    const msg = err?.message || 'Extraction failed.';
-    await setStorage({
-      jobvaultExtractState: {
-        status: 'error',
-        error: msg,
-        isHtmlError: false,
-        pdfUrl: pdfUrl || '',
-        extracted: null,
-        updatedAt: Date.now(),
-      },
-    });
+    if (activeExtractRunId !== runId) {
+      return { ok: false, cancelled: true };
+    }
+    const isAbort = err?.name === 'AbortError' || /abort/i.test(String(err?.message || ''));
+    const msg = timedOut
+      ? 'Extraction timed out after 90s. Slow portal PDFs work faster if you download the PDF and upload it directly.'
+      : isAbort
+        ? 'Extraction cancelled.'
+        : (err?.message || 'Extraction failed.');
+
+    if (isAbort && !timedOut) {
+      await setStorage({
+        jobvaultExtractState: {
+          status: 'idle',
+          runId,
+          error: '',
+          isHtmlError: false,
+          sourceType,
+          fileName,
+          pdfUrl: cleanUrl,
+          extracted: null,
+          savedPostIndices: [],
+          updatedAt: Date.now(),
+        },
+      });
+      return { ok: false, cancelled: true };
+    }
+
+    await setExtractError(msg, { runId, isHtmlError: false, sourceType, fileName, pdfUrl: cleanUrl });
     return { ok: false, error: msg };
+  } finally {
+    clearTimeout(timeoutId);
+    if (activeExtractRunId === runId) {
+      activeExtractController = null;
+      activeExtractRunId = '';
+    }
+  }
+}
+
+function cancelActiveExtract() {
+  activeExtractRunId = '';
+  if (activeExtractController) {
+    try { activeExtractController.abort(); } catch (_) {}
+    activeExtractController = null;
   }
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === 'JOBVAULT_START_EXTRACT') {
-    runBackgroundExtract(message.payload || {}, message.pdfUrl || '')
+    runBackgroundExtract(message.payload || {}, message.pdfUrl || '', message.meta || {})
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Extraction failed.' }));
     return true;
   }
+  if (message?.type === 'JOBVAULT_CANCEL_EXTRACT') {
+    cancelActiveExtract();
+    chrome.storage.local.set({
+      jobvaultExtractState: {
+        status: 'idle',
+        runId: '',
+        error: '',
+        isHtmlError: false,
+        sourceType: '',
+        fileName: '',
+        pdfUrl: '',
+        extracted: null,
+        savedPostIndices: [],
+        updatedAt: Date.now(),
+      },
+    }, () => sendResponse({ ok: true }));
+    return true;
+  }
   if (message?.type === 'JOBVAULT_CLEAR_EXTRACT') {
+    cancelActiveExtract();
     chrome.storage.local.remove(['jobvaultExtractState', 'jobvaultExtractDraftUrl'], () => {
       sendResponse({ ok: true });
     });
@@ -1426,6 +1703,8 @@ const HEADERS = ${JSON.stringify([...APPLICATION_HEADERS])};
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
 const PAYMENT_WINDOW_HOURS = 72;
+const MAX_UPLOAD_BYTES = 14 * 1024 * 1024;
+const EXTRACT_STALE_MS = 95000;
 
 let config = { ...DEFAULTS };
 let cachedProfile = { ...(DEFAULTS.profile || {}) };
@@ -1435,6 +1714,12 @@ let userEmail = '';
 let loadedJobs = [];
 let extractedPosts = [];
 let lastExtractedCircular = null;
+let lastExtractRunId = '';
+let currentExtractState = null;
+let selectedPostIdx = -1;
+let checkedPostIndices = new Set();
+let savedPostIndices = new Set();
+let extractTickerId = null;
 let pendingHandoffUrl = '';
 
 const $ = (id) => document.getElementById(id);
@@ -1790,16 +2075,18 @@ function renderProfilePreview() {
   }
 }
 
-function fillExtractedForm(data) {
-  $('extOrg').value = data.organization || '';
+function fillExtractedForm(data, circularFallback) {
+  const base = circularFallback || data || {};
+  $('extOrg').value = data.organization || base.organization || '';
   $('extPost').value = data.postName || '';
   $('extGrade').value = data.grade || '';
+  $('extVacancies').value = data.vacancies || (circularFallback ? '' : (base.vacancies || ''));
   $('extSalary').value = data.salary || '';
-  $('extStart').value = data.startDate || '';
-  $('extEnd').value = data.endDate || '';
+  $('extStart').value = data.startDate || base.startDate || '';
+  $('extEnd').value = data.endDate || base.endDate || '';
   $('extQual').value = data.qualifications || '';
-  $('extUrl').value = data.applyUrl || '';
-  $('extFee').value = data.applicationFee || '';
+  $('extUrl').value = data.applyUrl || base.applyUrl || '';
+  $('extFee').value = data.applicationFee || base.applicationFee || '';
 }
 
 function fileToBase64(file) {
@@ -1860,10 +2147,96 @@ async function completeLoginBootstrap() {
   chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: false });
 }
 
+function isMediaOrPdfUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return /\\.(pdf|png|jpe?g|webp)(\\?|$)/i.test(u.pathname + u.search);
+  } catch (_) {
+    return /\\.(pdf|png|jpe?g|webp)(\\?|$)/i.test(String(raw || ''));
+  }
+}
+
+function validateCircularUrl(raw) {
+  const val = String(raw || '').trim();
+  if (!val) return { ok: true, level: '', message: '' };
+  if (/^(chrome|chrome-extension|edge|about|view-source|devtools|brave):/i.test(val)) {
+    return { ok: false, level: 'error', message: 'Browser internal pages cannot be extracted. Open a circular PDF tab or upload a file.' };
+  }
+  if (!/^https?:\\/\\//i.test(val)) {
+    return { ok: false, level: 'error', message: 'Enter a valid http:// or https:// circular PDF link.' };
+  }
+  try {
+    const base = String(config.apiBaseUrl || DEFAULTS.apiBaseUrl || '').trim();
+    if (base) {
+      const targetOrigin = new URL(val).origin;
+      const appOrigin = new URL(base).origin;
+      if (targetOrigin === appOrigin && !isMediaOrPdfUrl(val)) {
+        return { ok: false, level: 'error', message: 'That is the JobVault web app URL, not a circular PDF. Switch to the circular PDF tab or upload the PDF file below.' };
+      }
+    }
+  } catch (_) {}
+  if (!isMediaOrPdfUrl(val)) {
+    return { ok: true, level: 'warning', message: 'This link does not end in .pdf — if extraction fails, download the PDF and upload it below.' };
+  }
+  return { ok: true, level: '', message: '' };
+}
+
+function updateUrlHint(overrideMsg = '', overrideLevel = '') {
+  const hint = $('urlHint');
+  const file = $('pdfFileInput').files?.[0];
+  if (overrideMsg) {
+    hint.textContent = overrideMsg;
+    hint.classList.remove('hidden', 'error');
+    if (overrideLevel === 'error') hint.classList.add('error');
+    return;
+  }
+  if (file) {
+    hint.classList.add('hidden');
+    hint.textContent = '';
+    return;
+  }
+  const check = validateCircularUrl($('pdfUrlInput').value);
+  if (check.message) {
+    hint.textContent = check.message;
+    hint.classList.remove('hidden', 'error');
+    if (check.level === 'error') hint.classList.add('error');
+  } else {
+    hint.classList.add('hidden');
+    hint.textContent = '';
+  }
+}
+
+function updateSourcePill() {
+  const pill = $('sourcePill');
+  const file = $('pdfFileInput').files?.[0];
+  const url = $('pdfUrlInput').value.trim();
+  if (file) {
+    pill.textContent = 'Source: Uploaded file (' + file.name + ')';
+    pill.classList.remove('hidden');
+  } else if (url) {
+    pill.textContent = 'Source: PDF link';
+    pill.classList.remove('hidden');
+  } else {
+    pill.classList.add('hidden');
+    pill.textContent = '';
+  }
+}
+
 function updateDropzoneLabel() {
   const file = $('pdfFileInput').files?.[0];
   const dz = $('dropzone');
   if (file) {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      $('pdfFileInput').value = '';
+      dz.classList.remove('has-file');
+      $('dropTitle').textContent = 'Click to upload PDF or image';
+      $('dropSub').textContent = 'English or Bangla circular · Max 14 MB';
+      $('clearFileBtn').classList.add('hidden');
+      showFeedback('scanFeedback', 'scanMsg', 'File is larger than 14 MB. Please compress it or paste a direct PDF link.', 'error');
+      updateUrlHint();
+      updateSourcePill();
+      return;
+    }
     dz.classList.add('has-file');
     $('dropTitle').textContent = file.name;
     $('dropSub').textContent = (file.size / 1024 / 1024).toFixed(2) + ' MB · Ready to extract';
@@ -1874,76 +2247,310 @@ function updateDropzoneLabel() {
     $('dropSub').textContent = 'English or Bangla circular · Max 14 MB';
     $('clearFileBtn').classList.add('hidden');
   }
+  updateUrlHint();
+  updateSourcePill();
+}
+
+function stopExtractTicker() {
+  if (extractTickerId !== null) {
+    clearInterval(extractTickerId);
+    extractTickerId = null;
+  }
+}
+
+function setExtractingUi(isExtracting, startedAtMs, sourceLabel) {
+  const extractBtn = $('extractBtn');
+  const cancelBtn = $('cancelExtractBtn');
+  if (!isExtracting) {
+    stopExtractTicker();
+    extractBtn.disabled = false;
+    extractBtn.textContent = 'Extract Circular Details';
+    cancelBtn.classList.add('hidden');
+    return;
+  }
+  const updateLabel = () => {
+    const elapsedMs = Math.max(0, Date.now() - startedAtMs);
+    if (elapsedMs >= EXTRACT_STALE_MS) {
+      stopExtractTicker();
+      extractBtn.disabled = false;
+      extractBtn.textContent = 'Extract Circular Details';
+      cancelBtn.classList.add('hidden');
+      showFeedback(
+        'scanFeedback',
+        'scanMsg',
+        'Background extraction took too long or stopped. Please retry, or download the PDF and upload it directly.',
+        'warning'
+      );
+      return;
+    }
+    const secs = Math.floor(elapsedMs / 1000);
+    extractBtn.disabled = true;
+    extractBtn.textContent = 'Extracting... ' + secs + 's';
+    cancelBtn.classList.remove('hidden');
+  };
+  stopExtractTicker();
+  updateLabel();
+  extractTickerId = setInterval(updateLabel, 1000);
+  showFeedback(
+    'scanFeedback',
+    'scanMsg',
+    'Reading ' + (sourceLabel || 'circular') + ' in the background — you can switch tabs safely or click Cancel anytime.',
+    'ok'
+  );
+}
+
+function setWebHandoffVisible(visible) {
+  const btn = $('openInWebExtractBtn');
+  const wrap = $('scanErrorActions');
+  btn.classList.toggle('hidden', !visible);
+  wrap.classList.toggle('hidden', !visible);
+}
+
+function updateEditingBanner() {
+  const banner = $('editingBanner');
+  if (selectedPostIdx >= 0 && extractedPosts[selectedPostIdx]) {
+    const p = extractedPosts[selectedPostIdx];
+    const num = p.serialNo ? '#' + p.serialNo : '#' + (selectedPostIdx + 1);
+    banner.textContent = 'Editing ' + num + ': ' + (p.postName || 'Selected post');
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+    banner.textContent = '';
+  }
+}
+
+function renderPostList() {
+  const section = $('postListSection');
+  const listEl = $('postList');
+  const summary = $('postListSummary');
+  const batchBtn = $('batchSaveBtn');
+  const prevScroll = listEl.scrollTop;
+  listEl.textContent = '';
+
+  if (extractedPosts.length <= 1) {
+    section.classList.add('hidden');
+    batchBtn.classList.add('hidden');
+    updateEditingBanner();
+    return;
+  }
+
+  section.classList.remove('hidden');
+  const savedCount = savedPostIndices.size;
+  summary.textContent = extractedPosts.length + ' positions found' + (savedCount ? ' · ' + savedCount + ' saved' : '');
+
+  extractedPosts.forEach((p, idx) => {
+    const isSaved = savedPostIndices.has(idx);
+    const isEditing = selectedPostIdx === idx;
+    const isChecked = checkedPostIndices.has(idx);
+
+    const row = document.createElement('div');
+    row.className = 'post-item' + (isEditing ? ' editing' : '') + (isSaved ? ' saved' : '');
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = isChecked;
+    cb.setAttribute('aria-label', 'Select ' + (p.postName || 'position'));
+    cb.addEventListener('change', () => {
+      if (cb.checked) {
+        checkedPostIndices.add(idx);
+        // Load clicked post into edit form so review always matches user's pick
+        selectedPostIdx = idx;
+        fillExtractedForm(p, lastExtractedCircular);
+        renderPostList();
+      } else {
+        checkedPostIndices.delete(idx);
+        updateBatchButton();
+      }
+    });
+
+    const bodyBtn = document.createElement('button');
+    bodyBtn.type = 'button';
+    bodyBtn.className = 'post-item-body';
+    bodyBtn.addEventListener('click', () => {
+      selectedPostIdx = idx;
+      fillExtractedForm(p, lastExtractedCircular);
+      renderPostList();
+    });
+
+    const top = document.createElement('div');
+    top.className = 'post-item-top';
+
+    const title = document.createElement('span');
+    title.className = 'post-item-title';
+    title.textContent = (p.serialNo ? p.serialNo + '. ' : '') + (p.postName || 'Untitled post');
+    top.appendChild(title);
+
+    if (isEditing) {
+      const tag = document.createElement('span');
+      tag.className = 'post-tag editing';
+      tag.textContent = 'Editing';
+      top.appendChild(tag);
+    } else if (isSaved) {
+      const tag = document.createElement('span');
+      tag.className = 'post-tag saved';
+      tag.textContent = 'Saved';
+      top.appendChild(tag);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'post-item-meta';
+    const metaParts = [];
+    if (p.grade) metaParts.push(p.grade);
+    if (p.salary) metaParts.push(p.salary);
+    if (p.vacancies) metaParts.push(p.vacancies + ' posts');
+    meta.textContent = metaParts.join(' · ') || 'Click to review details';
+
+    bodyBtn.appendChild(top);
+    bodyBtn.appendChild(meta);
+    row.appendChild(cb);
+    row.appendChild(bodyBtn);
+    listEl.appendChild(row);
+  });
+
+  listEl.scrollTop = prevScroll;
+  updateBatchButton();
+  updateEditingBanner();
+}
+
+function updateBatchButton() {
+  const batchBtn = $('batchSaveBtn');
+  const count = checkedPostIndices.size;
+  if (extractedPosts.length > 1 && count > 0) {
+    batchBtn.textContent = 'Save ' + count + ' selected post(s) to Sheet';
+    batchBtn.classList.remove('hidden');
+  } else {
+    batchBtn.classList.add('hidden');
+  }
+}
+
+async function persistSavedIndices() {
+  if (!currentExtractState) return;
+  const nextState = {
+    ...currentExtractState,
+    savedPostIndices: Array.from(savedPostIndices),
+    updatedAt: Date.now(),
+  };
+  currentExtractState = nextState;
+  await setStorage({ jobvaultExtractState: nextState });
+}
+
+function buildSheetRow(values) {
+  const nowIso = new Date().toISOString();
+  const status = values.status || 'Studying';
+  const isApplied = status === 'Applied - Payment Pending' || status === 'Paid & Confirmed';
+  const id = 'JV-' + nowIso.slice(0, 10).replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+  return {
+    id,
+    row: [
+      id,
+      values.organization || '',
+      values.postName || '',
+      values.circularRef || '',
+      values.grade || '',
+      values.salary || '',
+      values.vacancies || '',
+      values.startDate || '',
+      values.endDate || '',
+      values.qualifications || '',
+      values.ageLimit || '',
+      values.applicationFee || '',
+      values.applyUrl || '',
+      status,
+      status === 'Paid & Confirmed' ? 'Paid' : 'Unpaid',
+      '',
+      '',
+      '',
+      values.admitCardHint || '',
+      nowIso,
+      isApplied ? nowIso : '',
+    ],
+  };
 }
 
 function applyExtractState(state) {
-  if (!state) {
-    $('extractBtn').disabled = false;
-    $('extractBtn').textContent = 'Extract Circular Details';
-    $('openInWebExtractBtn').classList.add('hidden');
+  currentExtractState = state || null;
+  if (!state || state.status === 'idle') {
+    setExtractingUi(false);
+    setWebHandoffVisible(false);
     return;
   }
 
   if (state.pdfUrl && !$('pdfUrlInput').value.trim()) {
     $('pdfUrlInput').value = state.pdfUrl;
+    updateSourcePill();
   }
   if (state.pdfUrl) {
     pendingHandoffUrl = state.pdfUrl;
   }
 
   if (state.status === 'extracting') {
-    const ageMs = Date.now() - Number(state.startedAt || state.updatedAt || 0);
-    if (ageMs < 90000) {
-      $('extractBtn').disabled = true;
-      $('extractBtn').textContent = 'Reading in background...';
-      $('openInWebExtractBtn').classList.add('hidden');
-      showFeedback(
-        'scanFeedback',
-        'scanMsg',
-        'Extracting circular in the background — you can switch tabs safely and we will notify you when it is ready.',
-        'ok'
-      );
-      return;
-    }
+    const startedAt = Number(state.startedAt || state.updatedAt || Date.now());
+    const sourceLabel = state.sourceType === 'file'
+      ? (state.fileName || 'uploaded file')
+      : 'circular link';
+    setWebHandoffVisible(false);
+    setExtractingUi(true, startedAt, sourceLabel);
+    return;
   }
 
-  $('extractBtn').disabled = false;
-  $('extractBtn').textContent = 'Extract Circular Details';
+  setExtractingUi(false);
 
   if (state.status === 'error') {
     if (state.isHtmlError) {
-      $('openInWebExtractBtn').classList.remove('hidden');
-      showFeedback('scanFeedback', 'scanMsg', state.error || 'Private preview URL blocked direct JSON response.', 'warning');
+      setWebHandoffVisible(true);
+      showFeedback('scanFeedback', 'scanMsg', state.error || 'Server returned a webpage instead of API JSON.', 'warning');
     } else {
-      $('openInWebExtractBtn').classList.add('hidden');
+      setWebHandoffVisible(false);
       showFeedback('scanFeedback', 'scanMsg', state.error || 'Extraction failed.', 'error');
     }
     return;
   }
 
   if (state.status === 'done' && state.extracted) {
-    $('openInWebExtractBtn').classList.add('hidden');
+    setWebHandoffVisible(false);
+    const runId = String(state.runId || '');
+    const isNewRun = !runId || runId !== lastExtractRunId;
+
     lastExtractedCircular = state.extracted;
     extractedPosts = Array.isArray(state.extracted.additionalPosts) ? state.extracted.additionalPosts : [];
-    fillExtractedForm(state.extracted);
+    savedPostIndices = new Set(Array.isArray(state.savedPostIndices) ? state.savedPostIndices.map(Number) : []);
 
-    const pickerWrap = $('postPickerWrap');
-    const picker = $('postPicker');
-    picker.textContent = '';
-    if (extractedPosts.length > 1) {
-      extractedPosts.forEach((p, idx) => {
-        const opt = document.createElement('option');
-        opt.value = String(idx);
-        opt.textContent = p.postName + (p.grade ? ' (' + p.grade + ')' : '');
-        picker.appendChild(opt);
-      });
-      pickerWrap.classList.remove('hidden');
-    } else {
-      pickerWrap.classList.add('hidden');
+    if (isNewRun) {
+      lastExtractRunId = runId;
+      checkedPostIndices = new Set();
+      if (extractedPosts.length > 1) {
+        // Default to unselected so #1 is never falsely marked Editing
+        selectedPostIdx = -1;
+        fillExtractedForm(
+          {
+            organization: state.extracted.organization || '',
+            startDate: state.extracted.startDate || '',
+            endDate: state.extracted.endDate || '',
+            applyUrl: state.extracted.applyUrl || '',
+          },
+          state.extracted
+        );
+      } else {
+        selectedPostIdx = 0;
+        fillExtractedForm(state.extracted);
+      }
     }
 
+    $('extractedBoxTitle').textContent = extractedPosts.length > 1
+      ? 'Extracted circular (' + extractedPosts.length + ' posts)'
+      : 'Review extracted fields';
+    renderPostList();
     $('extractedBox').classList.remove('hidden');
-    showFeedback('scanFeedback', 'scanMsg', 'Details extracted! Review below and save to your Google Sheet.');
+
+    if (isNewRun) {
+      showFeedback(
+        'scanFeedback',
+        'scanMsg',
+        extractedPosts.length > 1
+          ? 'Found ' + extractedPosts.length + ' positions! Check multiple posts to save together, or click a title to review and edit.'
+          : 'Details extracted! Review below and save to your Google Sheet.'
+      );
+    }
   }
 }
 
@@ -1964,6 +2571,8 @@ async function init() {
     $('pdfUrlInput').value = String(stored.jobvaultExtractDraftUrl);
     pendingHandoffUrl = String(stored.jobvaultExtractDraftUrl);
   }
+  updateUrlHint();
+  updateSourcePill();
   if (stored.jobvaultExtractState) {
     applyExtractState(stored.jobvaultExtractState);
   }
@@ -2023,10 +2632,14 @@ async function init() {
 
   $('signOutBtn').addEventListener('click', async () => {
     const oldToken = accessToken;
+    stopExtractTicker();
+    lastExtractRunId = '';
+    currentExtractState = null;
     accessToken = null;
     userEmail = '';
     loadedJobs = [];
     await clearAuthToken(oldToken);
+    chrome.runtime.sendMessage({ type: 'JOBVAULT_CLEAR_EXTRACT' });
     await removeStorage(['jobvaultAuthSession', 'jobvaultExtractState', 'jobvaultExtractDraftUrl']);
     showSignedOut('Signed out. Sign in anytime to access your personal Sheet.');
   });
@@ -2051,16 +2664,27 @@ async function init() {
   $('pdfUrlInput').addEventListener('input', (e) => {
     const val = String(e.target.value || '').trim();
     pendingHandoffUrl = val;
+    updateUrlHint();
+    updateSourcePill();
     setStorage({ jobvaultExtractDraftUrl: val });
   });
 
   $('useTabUrlBtn').addEventListener('click', async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab?.url) {
-      $('pdfUrlInput').value = tab.url;
-      pendingHandoffUrl = tab.url;
-      setStorage({ jobvaultExtractDraftUrl: tab.url });
+    if (!tab?.url) {
+      updateUrlHint('Could not read the active tab URL.', 'error');
+      return;
     }
+    const check = validateCircularUrl(tab.url);
+    if (!check.ok) {
+      updateUrlHint(check.message, 'error');
+      return;
+    }
+    $('pdfUrlInput').value = tab.url;
+    pendingHandoffUrl = tab.url;
+    updateUrlHint();
+    updateSourcePill();
+    setStorage({ jobvaultExtractDraftUrl: tab.url });
   });
 
   $('pdfFileInput').addEventListener('change', updateDropzoneLabel);
@@ -2070,17 +2694,27 @@ async function init() {
   });
 
   $('clearExtractBtn').addEventListener('click', () => {
+    stopExtractTicker();
     lastExtractedCircular = null;
+    lastExtractRunId = '';
+    currentExtractState = null;
     extractedPosts = [];
+    selectedPostIdx = -1;
+    checkedPostIndices = new Set();
+    savedPostIndices = new Set();
     $('extractedBox').classList.add('hidden');
-    $('postPickerWrap').classList.add('hidden');
+    $('postListSection').classList.add('hidden');
+    $('editingBanner').classList.add('hidden');
+    $('batchSaveBtn').classList.add('hidden');
+    $('extractedBoxTitle').textContent = 'Review extracted fields';
     $('pdfUrlInput').value = '';
     $('pdfFileInput').value = '';
     pendingHandoffUrl = '';
     updateDropzoneLabel();
     showFeedback('scanFeedback', 'scanMsg', '');
-    $('openInWebExtractBtn').classList.add('hidden');
-    removeStorage(['jobvaultExtractState', 'jobvaultExtractDraftUrl']);
+    setWebHandoffVisible(false);
+    setExtractingUi(false);
+    chrome.runtime.sendMessage({ type: 'JOBVAULT_CLEAR_EXTRACT' });
   });
 
   $('quickManualBtn').addEventListener('click', () => {
@@ -2098,58 +2732,140 @@ async function init() {
     chrome.tabs.create({ url: target });
   });
 
+  $('cancelExtractBtn').addEventListener('click', () => {
+    stopExtractTicker();
+    $('cancelExtractBtn').disabled = true;
+    chrome.runtime.sendMessage({ type: 'JOBVAULT_CANCEL_EXTRACT' }, () => {
+      $('cancelExtractBtn').disabled = false;
+      setExtractingUi(false);
+      showFeedback('scanFeedback', 'scanMsg', 'Extraction cancelled. You can edit the link or upload a PDF file to retry.', 'warning');
+    });
+  });
+
   $('extractBtn').addEventListener('click', async () => {
-    $('openInWebExtractBtn').classList.add('hidden');
+    setWebHandoffVisible(false);
     showFeedback('scanFeedback', 'scanMsg', '');
     const file = $('pdfFileInput').files?.[0];
     const pdfUrl = $('pdfUrlInput').value.trim();
-    pendingHandoffUrl = pdfUrl;
+
     if (!file && !pdfUrl) {
       showFeedback('scanFeedback', 'scanMsg', 'Upload a circular PDF/image or enter a PDF link first.', 'error');
       return;
     }
 
-    $('extractBtn').disabled = true;
-    $('extractBtn').textContent = 'Reading in background...';
-    showFeedback(
-      'scanFeedback',
-      'scanMsg',
-      'Extracting circular in the background — you can switch tabs safely and we will notify you when it is ready.'
-    );
+    if (!file) {
+      const check = validateCircularUrl(pdfUrl);
+      if (!check.ok) {
+        updateUrlHint(check.message, 'error');
+        showFeedback('scanFeedback', 'scanMsg', check.message, 'error');
+        return;
+      }
+      pendingHandoffUrl = pdfUrl;
+    } else {
+      pendingHandoffUrl = '';
+    }
+
+    const sourceType = file ? 'file' : 'url';
+    const fileName = file ? file.name : '';
+    const startedAt = Date.now();
+    setExtractingUi(true, startedAt, file ? file.name : 'circular link');
 
     try {
       const payload = file
         ? { pdfBase64: await fileToBase64(file), mimeType: file.type || 'application/pdf' }
         : { pdfUrl };
-      if (pdfUrl) {
+      if (!file && pdfUrl) {
         await setStorage({ jobvaultExtractDraftUrl: pdfUrl });
       }
-      // Run inside background service worker so closing popup or switching tabs never kills the request
       chrome.runtime.sendMessage(
-        { type: 'JOBVAULT_START_EXTRACT', payload, pdfUrl },
+        {
+          type: 'JOBVAULT_START_EXTRACT',
+          payload,
+          pdfUrl: file ? '' : pdfUrl,
+          meta: { sourceType, fileName },
+        },
         (res) => {
           if (chrome.runtime.lastError && !res) {
-            $('extractBtn').disabled = false;
-            $('extractBtn').textContent = 'Extract Circular Details';
+            setExtractingUi(false);
             showFeedback('scanFeedback', 'scanMsg', 'Background worker restarted. Please try again.', 'error');
           }
         }
       );
     } catch (err) {
-      $('extractBtn').disabled = false;
-      $('extractBtn').textContent = 'Extract Circular Details';
+      setExtractingUi(false);
       showFeedback('scanFeedback', 'scanMsg', err.message, 'error');
     }
   });
 
-  $('postPicker').addEventListener('change', (e) => {
-    const chosen = extractedPosts[Number(e.target.value)];
-    if (!chosen || !lastExtractedCircular) return;
-    $('extPost').value = chosen.postName || '';
-    $('extGrade').value = chosen.grade || '';
-    $('extSalary').value = chosen.salary || '';
-    $('extQual').value = chosen.qualifications || '';
-    $('extFee').value = chosen.applicationFee || lastExtractedCircular.applicationFee || '';
+  $('selectAllPostsBtn').addEventListener('click', () => {
+    extractedPosts.forEach((_, idx) => checkedPostIndices.add(idx));
+    renderPostList();
+  });
+
+  $('selectUnsavedPostsBtn').addEventListener('click', () => {
+    checkedPostIndices = new Set();
+    extractedPosts.forEach((_, idx) => {
+      if (!savedPostIndices.has(idx)) checkedPostIndices.add(idx);
+    });
+    renderPostList();
+  });
+
+  $('clearPostSelBtn').addEventListener('click', () => {
+    checkedPostIndices = new Set();
+    renderPostList();
+  });
+
+  $('batchSaveBtn').addEventListener('click', async () => {
+    const indices = Array.from(checkedPostIndices).sort((a, b) => a - b);
+    if (!indices.length || !lastExtractedCircular) return;
+    $('batchSaveBtn').disabled = true;
+    try {
+      const status = $('extStatus').value;
+      const rows = [];
+      indices.forEach((idx) => {
+        const p = extractedPosts[idx];
+        if (!p || !p.postName) return;
+        const built = buildSheetRow({
+          organization: lastExtractedCircular.organization || $('extOrg').value.trim(),
+          postName: p.postName || '',
+          circularRef: lastExtractedCircular.circularRef || '',
+          grade: p.grade || '',
+          salary: p.salary || '',
+          vacancies: p.vacancies || '',
+          startDate: lastExtractedCircular.startDate || $('extStart').value.trim(),
+          endDate: lastExtractedCircular.endDate || $('extEnd').value.trim(),
+          qualifications: p.qualifications || '',
+          ageLimit: lastExtractedCircular.ageLimit || '',
+          applicationFee: p.applicationFee || lastExtractedCircular.applicationFee || '',
+          applyUrl: lastExtractedCircular.applyUrl || $('extUrl').value.trim(),
+          admitCardHint: lastExtractedCircular.admitCardHint || '',
+          status,
+        });
+        rows.push(built.row);
+      });
+      if (!rows.length) {
+        showFeedback('scanFeedback', 'scanMsg', 'No valid posts selected.', 'error');
+        return;
+      }
+      const range = encodeURIComponent(escapeTab(config.applicationsTabName) + '!A:U');
+      await apiFetch(
+        SHEETS_API + '/' + encodeURIComponent(config.spreadsheetId) + '/values/' + range + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
+        { method: 'POST', body: JSON.stringify({ values: rows }) }
+      );
+      indices.forEach((idx) => {
+        savedPostIndices.add(idx);
+        checkedPostIndices.delete(idx);
+      });
+      await persistSavedIndices();
+      await loadJobs();
+      renderPostList();
+      chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: false });
+      showFeedback('scanFeedback', 'scanMsg', 'Saved ' + rows.length + ' post(s) to your Google Sheet! Remaining extracted posts are kept below.');
+    } catch (err) {
+      showFeedback('scanFeedback', 'scanMsg', err.message, 'error');
+    } finally {
+      $('batchSaveBtn').disabled = false;
+    }
   });
 
   $('saveJobBtn').addEventListener('click', async () => {
@@ -2160,48 +2876,43 @@ async function init() {
     }
     $('saveJobBtn').disabled = true;
     try {
-      const nowIso = new Date().toISOString();
       const status = $('extStatus').value;
-      const isApplied = status === 'Applied - Payment Pending' || status === 'Paid & Confirmed';
-      const id = 'JV-' + nowIso.slice(0, 10).replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
-      const row = [
-        id,
-        $('extOrg').value.trim(),
+      const built = buildSheetRow({
+        organization: $('extOrg').value.trim(),
         postName,
-        lastExtractedCircular?.circularRef || '',
-        $('extGrade').value.trim(),
-        $('extSalary').value.trim(),
-        lastExtractedCircular?.vacancies || '',
-        $('extStart').value.trim(),
-        $('extEnd').value.trim(),
-        $('extQual').value.trim(),
-        lastExtractedCircular?.ageLimit || '',
-        $('extFee').value.trim(),
-        $('extUrl').value.trim(),
+        circularRef: lastExtractedCircular?.circularRef || '',
+        grade: $('extGrade').value.trim(),
+        salary: $('extSalary').value.trim(),
+        vacancies: $('extVacancies').value.trim(),
+        startDate: $('extStart').value.trim(),
+        endDate: $('extEnd').value.trim(),
+        qualifications: $('extQual').value.trim(),
+        ageLimit: lastExtractedCircular?.ageLimit || '',
+        applicationFee: $('extFee').value.trim(),
+        applyUrl: $('extUrl').value.trim(),
+        admitCardHint: lastExtractedCircular?.admitCardHint || '',
         status,
-        status === 'Paid & Confirmed' ? 'Paid' : 'Unpaid',
-        '',
-        '',
-        '',
-        lastExtractedCircular?.admitCardHint || '',
-        nowIso,
-        isApplied ? nowIso : '',
-      ];
+      });
       const range = encodeURIComponent(escapeTab(config.applicationsTabName) + '!A:U');
       await apiFetch(
         SHEETS_API + '/' + encodeURIComponent(config.spreadsheetId) + '/values/' + range + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
-        { method: 'POST', body: JSON.stringify({ values: [row] }) }
+        { method: 'POST', body: JSON.stringify({ values: [built.row] }) }
       );
       await loadJobs();
-      await removeStorage(['jobvaultExtractState', 'jobvaultExtractDraftUrl']);
-      lastExtractedCircular = null;
-      extractedPosts = [];
-      pendingHandoffUrl = '';
-      $('pdfUrlInput').value = '';
-      $('extractedBox').classList.add('hidden');
-      $('postPickerWrap').classList.add('hidden');
+      if (extractedPosts.length > 0 && selectedPostIdx >= 0) {
+        savedPostIndices.add(selectedPostIdx);
+        checkedPostIndices.delete(selectedPostIdx);
+        await persistSavedIndices();
+        renderPostList();
+      }
       chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: false });
-      showFeedback('scanFeedback', 'scanMsg', status === 'Applied - Payment Pending' ? 'Saved! 72-hour payment alert timer started.' : 'Saved to Google Sheet as ' + id + '.');
+      showFeedback(
+        'scanFeedback',
+        'scanMsg',
+        status === 'Applied - Payment Pending'
+          ? 'Saved (' + built.id + ')! 72-hour payment alert timer started.'
+          : 'Saved to Google Sheet as ' + built.id + '. Click "Clear extracted" when you are done with this circular.'
+      );
     } catch (err) {
       showFeedback('scanFeedback', 'scanMsg', err.message, 'error');
     } finally {
@@ -2358,9 +3069,9 @@ document.addEventListener('DOMContentLoaded', init);
 
 function buildReadme(options: ExtensionBuildOptions): string {
   const dedicated = (options.chromeExtensionClientId || '').trim();
-  return `# JobVault Chrome Extension (v1.4)
+  return `# JobVault Chrome Extension (v1.6)
 
-Redesigned Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, live 3-stat header, custom drag-and-drop PDF uploader, safe HTML/JSON detection with one-click web app extraction handoff, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
+Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, background circular PDF extraction with AbortController timeout & Cancel button, URL validation, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
 
 ## Pre-configured details
 - Server URL: ${options.apiBaseUrl}
