@@ -1,5 +1,22 @@
-import { useRef, useState } from 'react';
-import { FileUp, Link2, FileText, ArrowRight, Check } from 'lucide-react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Calendar,
+  Check,
+  CheckCheck,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  FileText,
+  FileUp,
+  Link2,
+  Maximize2,
+  Minimize2,
+  Trash2,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import {
   APPLICATION_STATUSES,
   PAYMENT_STATUSES,
@@ -11,15 +28,90 @@ import {
 } from '../types';
 import { generateJobId } from '../lib/googleSheets';
 
+export type ExtractInputMode = 'upload' | 'url' | 'text';
+
+export interface ExtractDraftState {
+  organization: string;
+  postName: string;
+  circularRef: string;
+  grade: string;
+  salary: string;
+  vacancies: string;
+  startDate: string;
+  endDate: string;
+  qualifications: string;
+  ageLimit: string;
+  applicationFee: string;
+  applyUrl: string;
+  status: ApplicationStatus;
+  paymentStatus: PaymentStatus;
+  paymentRef: string;
+  userId: string;
+  password: string;
+  notes: string;
+}
+
+export interface ExtractSessionState {
+  mode: ExtractInputMode;
+  selectedFile: File | null;
+  pdfUrl: string;
+  rawText: string;
+  posts: ExtractedPostSummary[];
+  selectedPostIdx: number;
+  checkedPostIndices: number[];
+  savedPostIndices: number[];
+  hasExtracted: boolean;
+  draft: ExtractDraftState;
+}
+
+export function createEmptyExtractDraft(): ExtractDraftState {
+  return {
+    organization: '',
+    postName: '',
+    circularRef: '',
+    grade: '',
+    salary: '',
+    vacancies: '',
+    startDate: '',
+    endDate: '',
+    qualifications: '',
+    ageLimit: '',
+    applicationFee: '',
+    applyUrl: '',
+    status: 'Studying',
+    paymentStatus: 'Unpaid',
+    paymentRef: '',
+    userId: '',
+    password: '',
+    notes: '',
+  };
+}
+
+export function createEmptyExtractSession(initialPdfUrl = ''): ExtractSessionState {
+  return {
+    mode: initialPdfUrl ? 'url' : 'upload',
+    selectedFile: null,
+    pdfUrl: initialPdfUrl,
+    rawText: '',
+    posts: [],
+    selectedPostIdx: 0,
+    checkedPostIndices: [],
+    savedPostIndices: [],
+    hasExtracted: false,
+    draft: createEmptyExtractDraft(),
+  };
+}
+
 interface ExtractCircularViewProps {
   token: string;
   saving: boolean;
-  initialPdfUrl?: string;
-  onRequestSave: (record: JobRecord) => void;
+  session: ExtractSessionState;
+  onSessionChange: Dispatch<SetStateAction<ExtractSessionState>>;
+  onRequestSave: (record: JobRecord, sourcePostIdx?: number) => void;
+  onRequestSaveBatch: (records: JobRecord[], sourcePostIndices: number[]) => void;
+  onViewLedger: () => void;
   onAuthExpired: () => void;
 }
-
-type InputMode = 'upload' | 'url' | 'text';
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -34,45 +126,180 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+function isValidIsoDate(val: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
+}
+
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export function ExtractCircularView({
   token,
   saving,
-  initialPdfUrl = '',
+  session,
+  onSessionChange,
   onRequestSave,
+  onRequestSaveBatch,
+  onViewLedger,
   onAuthExpired,
 }: ExtractCircularViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [mode, setMode] = useState<InputMode>(initialPdfUrl ? 'url' : 'upload');
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [pdfUrl, setPdfUrl] = useState(initialPdfUrl);
-  const [rawText, setRawText] = useState('');
+  const startDatePickerRef = useRef<HTMLInputElement | null>(null);
+  const endDatePickerRef = useRef<HTMLInputElement | null>(null);
+
+  const {
+    mode,
+    selectedFile,
+    pdfUrl,
+    rawText,
+    posts,
+    selectedPostIdx,
+    checkedPostIndices,
+    savedPostIndices,
+    hasExtracted,
+    draft,
+  } = session;
+
+  const updateDraft = (
+    updater:
+      | Partial<ExtractDraftState>
+      | ((prev: ExtractDraftState) => ExtractDraftState)
+  ) => {
+    onSessionChange((prev) => ({
+      ...prev,
+      draft:
+        typeof updater === 'function'
+          ? updater(prev.draft)
+          : { ...prev.draft, ...updater },
+    }));
+  };
+
   const [extracting, setExtracting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [posts, setPosts] = useState<ExtractedPostSummary[]>([]);
-  const [selectedPostIdx, setSelectedPostIdx] = useState(0);
 
-  // Editable draft (starts empty; populated by extraction OR manual entry)
-  const [draft, setDraft] = useState({
-    organization: '',
-    postName: '',
-    circularRef: '',
-    grade: '',
-    salary: '',
-    vacancies: '',
-    startDate: '',
-    endDate: '',
-    qualifications: '',
-    ageLimit: '',
-    applicationFee: '',
-    applyUrl: '',
-    status: 'Studying' as ApplicationStatus,
-    paymentStatus: 'Unpaid' as PaymentStatus,
-    paymentRef: '',
-    userId: '',
-    password: '',
-    notes: '',
-  });
-  const [hasExtracted, setHasExtracted] = useState(false);
+  // Live PDF / image preview state for cross-checking extracted fields
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewMime, setPreviewMime] = useState<string>('');
+  const [previewTitle, setPreviewTitle] = useState<string>('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [showPreview, setShowPreview] = useState(true);
+  const [expandedPreview, setExpandedPreview] = useState(false);
+  const [imageZoomed, setImageZoomed] = useState(false);
+
+  const previewUrlRef = useRef<string | null>(null);
+  const autoLoadedUrlRef = useRef<string>('');
+
+  const replacePreviewBlob = (nextUrl: string | null, mime = '', title = '') => {
+    if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    previewUrlRef.current = nextUrl;
+    setPreviewUrl(nextUrl);
+    setPreviewMime(mime);
+    setPreviewTitle(title);
+    setImageZoomed(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(previewUrlRef.current);
+      }
+    };
+  }, []);
+
+  const loadUrlPreview = async (targetUrl: string) => {
+    const cleaned = targetUrl.trim();
+    if (!cleaned || !isSafeHttpUrl(cleaned)) return;
+
+    setPreviewLoading(true);
+    setPreviewError(null);
+    setShowPreview(true);
+    try {
+      const res = await fetch('/api/preview-circular', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ pdfUrl: cleaned }),
+      });
+
+      if (res.status === 401) {
+        onAuthExpired();
+        return;
+      }
+
+      if (!res.ok) {
+        let msg = 'Could not load inline preview for this link.';
+        try {
+          const errJson = await res.json();
+          if (errJson?.error) msg = errJson.error;
+        } catch {
+          // ignore parse error
+        }
+        replacePreviewBlob(null);
+        setPreviewError(msg);
+        return;
+      }
+
+      const contentType = (res.headers.get('content-type') || 'application/pdf')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const urlName = cleaned.split('/').pop()?.split('?')[0] || 'Circular preview';
+      replacePreviewBlob(objectUrl, contentType, urlName);
+    } catch (err: any) {
+      replacePreviewBlob(null);
+      setPreviewError(err?.message || 'Could not load PDF preview.');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  // Restore local PDF/image preview seamlessly when returning from another tab
+  useEffect(() => {
+    if (mode === 'upload' && selectedFile) {
+      if (!previewUrlRef.current || previewTitle !== selectedFile.name) {
+        const objUrl = URL.createObjectURL(selectedFile);
+        replacePreviewBlob(objUrl, selectedFile.type || 'application/pdf', selectedFile.name);
+        setShowPreview(true);
+      }
+    } else if (
+      mode === 'url' &&
+      hasExtracted &&
+      pdfUrl.trim() &&
+      isSafeHttpUrl(pdfUrl.trim()) &&
+      !previewUrlRef.current &&
+      autoLoadedUrlRef.current !== pdfUrl.trim()
+    ) {
+      autoLoadedUrlRef.current = pdfUrl.trim();
+      void loadUrlPreview(pdfUrl.trim());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, selectedFile, hasExtracted, pdfUrl]);
+
+  const handleSelectFile = (file: File | null) => {
+    onSessionChange((prev) => ({ ...prev, selectedFile: file }));
+    setError(null);
+    setPreviewError(null);
+    if (file) {
+      const objUrl = URL.createObjectURL(file);
+      replacePreviewBlob(objUrl, file.type || 'application/pdf', file.name);
+      setShowPreview(true);
+    } else {
+      replacePreviewBlob(null);
+    }
+  };
 
   const handleExtract = async () => {
     setError(null);
@@ -92,12 +319,17 @@ export function ExtractCircularView({
         pdfBase64: base64,
         mimeType: selectedFile.type || 'application/pdf',
       };
+      if (!previewUrl) {
+        handleSelectFile(selectedFile);
+      }
     } else if (mode === 'url') {
       if (!pdfUrl.trim() || !/^https?:\/\//i.test(pdfUrl.trim())) {
         setError('Please enter a valid PDF link starting with https:// or http://.');
         return;
       }
       body = { pdfUrl: pdfUrl.trim(), sourceUrl: pdfUrl.trim() };
+      // Fetch preview alongside extraction so user can cross-check immediately
+      void loadUrlPreview(pdfUrl.trim());
     } else {
       if (rawText.trim().length < 20) {
         setError('Please paste at least a short paragraph of circular details.');
@@ -128,25 +360,32 @@ export function ExtractCircularView({
       }
 
       const ext = json.extracted as ExtractedCircular;
-      setPosts(ext.additionalPosts || []);
-      setSelectedPostIdx(0);
-      setDraft((prev) => ({
+      const extractedPosts = ext.additionalPosts || [];
+      onSessionChange((prev) => ({
         ...prev,
-        organization: ext.organization || '',
-        postName: ext.postName || '',
-        circularRef: ext.circularRef || '',
-        grade: ext.grade || '',
-        salary: ext.salary || '',
-        vacancies: ext.vacancies || '',
-        startDate: ext.startDate || '',
-        endDate: ext.endDate || '',
-        qualifications: ext.qualifications || '',
-        ageLimit: ext.ageLimit || '',
-        applicationFee: ext.applicationFee || '',
-        applyUrl: ext.applyUrl || (mode === 'url' ? pdfUrl.trim() : ''),
-        notes: ext.admitCardHint || '',
+        posts: extractedPosts,
+        selectedPostIdx: 0,
+        checkedPostIndices: [],
+        savedPostIndices: [],
+        hasExtracted: true,
+        draft: {
+          ...prev.draft,
+          organization: ext.organization || '',
+          postName: ext.postName || '',
+          circularRef: ext.circularRef || '',
+          grade: ext.grade || '',
+          salary: ext.salary || '',
+          vacancies: ext.vacancies || '',
+          startDate: ext.startDate || '',
+          endDate: ext.endDate || '',
+          qualifications: ext.qualifications || '',
+          ageLimit: ext.ageLimit || '',
+          applicationFee: ext.applicationFee || '',
+          applyUrl: ext.applyUrl || (mode === 'url' ? pdfUrl.trim() : ''),
+          notes: ext.admitCardHint || '',
+        },
       }));
-      setHasExtracted(true);
+      if (mode !== 'text') setShowPreview(true);
     } catch (err: any) {
       setError(err?.message || 'Failed to extract circular details.');
     } finally {
@@ -157,16 +396,136 @@ export function ExtractCircularView({
   const applyPostOption = (idx: number) => {
     const post = posts[idx];
     if (!post) return;
-    setSelectedPostIdx(idx);
-    setDraft((prev) => ({
+    onSessionChange((prev) => ({
       ...prev,
-      postName: post.postName || prev.postName,
-      grade: post.grade || prev.grade,
-      salary: post.salary || prev.salary,
-      vacancies: post.vacancies || prev.vacancies,
-      qualifications: post.qualifications || prev.qualifications,
-      applicationFee: post.applicationFee || prev.applicationFee,
+      selectedPostIdx: idx,
+      draft: {
+        ...prev.draft,
+        postName: post.postName || prev.draft.postName,
+        grade: post.grade || '',
+        salary: post.salary || '',
+        vacancies: post.vacancies || '',
+        qualifications: post.qualifications || prev.draft.qualifications,
+        applicationFee: post.applicationFee || prev.draft.applicationFee,
+      },
     }));
+  };
+
+  const toggleCheckPost = (idx: number) => {
+    onSessionChange((prev) => {
+      const exists = prev.checkedPostIndices.includes(idx);
+      const next = exists
+        ? prev.checkedPostIndices.filter((i) => i !== idx)
+        : [...prev.checkedPostIndices, idx].sort((a, b) => a - b);
+      return { ...prev, checkedPostIndices: next };
+    });
+  };
+
+  const selectAllPosts = () => {
+    onSessionChange((prev) => ({
+      ...prev,
+      checkedPostIndices: prev.posts.map((_, i) => i),
+    }));
+  };
+
+  const selectUnsavedPosts = () => {
+    onSessionChange((prev) => ({
+      ...prev,
+      checkedPostIndices: prev.posts
+        .map((_, i) => i)
+        .filter((i) => !prev.savedPostIndices.includes(i)),
+    }));
+  };
+
+  const clearCheckedPosts = () => {
+    onSessionChange((prev) => ({ ...prev, checkedPostIndices: [] }));
+  };
+
+  const buildJobRecord = (
+    overrides?: Partial<
+      Pick<
+        JobRecord,
+        'postName' | 'grade' | 'salary' | 'vacancies' | 'qualifications' | 'applicationFee'
+      >
+    >
+  ): JobRecord => {
+    const nowIso = new Date().toISOString();
+    const lockPayment = draft.status === 'Studying' || draft.status === 'Expired';
+    return {
+      id: generateJobId(),
+      organization: draft.organization.trim(),
+      postName: (overrides?.postName ?? draft.postName).trim(),
+      circularRef: draft.circularRef.trim(),
+      grade: (overrides?.grade ?? draft.grade).trim(),
+      salary: (overrides?.salary ?? draft.salary).trim(),
+      vacancies: (overrides?.vacancies ?? draft.vacancies).trim(),
+      startDate: draft.startDate.trim(),
+      endDate: draft.endDate.trim(),
+      qualifications: (overrides?.qualifications ?? draft.qualifications).trim(),
+      ageLimit: draft.ageLimit.trim(),
+      applicationFee: (overrides?.applicationFee ?? draft.applicationFee).trim(),
+      applyUrl: draft.applyUrl.trim(),
+      status: draft.status,
+      paymentStatus: lockPayment ? 'Unpaid' : draft.paymentStatus,
+      paymentRef: lockPayment ? '' : draft.paymentRef.trim(),
+      userId: lockPayment ? '' : draft.userId.trim(),
+      password: lockPayment ? '' : draft.password.trim(),
+      notes: draft.notes.trim(),
+      updatedAt: nowIso,
+      appliedAt:
+        draft.status === 'Applied - Payment Pending' ||
+        draft.status === 'Paid & Confirmed'
+          ? nowIso
+          : '',
+    };
+  };
+
+  const handleSaveSelectedBatch = () => {
+    if (!checkedPostIndices.length) return;
+    setError(null);
+    const records: JobRecord[] = [];
+    const validIndices: number[] = [];
+
+    for (const idx of checkedPostIndices) {
+      const post = posts[idx];
+      if (!post) continue;
+      // Preserve any live edits the user made for the currently loaded post
+      if (idx === selectedPostIdx) {
+        const name = (draft.postName || post.postName || '').trim();
+        if (!name) continue;
+        records.push(
+          buildJobRecord({
+            postName: name,
+            grade: draft.grade,
+            salary: draft.salary,
+            vacancies: draft.vacancies,
+            qualifications: draft.qualifications,
+            applicationFee: draft.applicationFee,
+          })
+        );
+      } else {
+        const name = (post.postName || '').trim();
+        if (!name) continue;
+        records.push(
+          buildJobRecord({
+            postName: name,
+            grade: post.grade || '',
+            salary: post.salary || '',
+            vacancies: post.vacancies || '',
+            qualifications: post.qualifications || '',
+            applicationFee: post.applicationFee || '',
+          })
+        );
+      }
+      validIndices.push(idx);
+    }
+
+    if (!records.length) {
+      setError('Selected positions do not have a valid post name.');
+      return;
+    }
+
+    onRequestSaveBatch(records, validIndices);
   };
 
   const handleSaveSubmit = (e: React.FormEvent) => {
@@ -176,141 +535,146 @@ export function ExtractCircularView({
       return;
     }
     setError(null);
-    const nowIso = new Date().toISOString();
-    const record: JobRecord = {
-      id: generateJobId(),
-      organization: draft.organization.trim(),
-      postName: draft.postName.trim(),
-      circularRef: draft.circularRef.trim(),
-      grade: draft.grade.trim(),
-      salary: draft.salary.trim(),
-      vacancies: draft.vacancies.trim(),
-      startDate: draft.startDate.trim(),
-      endDate: draft.endDate.trim(),
-      qualifications: draft.qualifications.trim(),
-      ageLimit: draft.ageLimit.trim(),
-      applicationFee: draft.applicationFee.trim(),
-      applyUrl: draft.applyUrl.trim(),
-      status: draft.status,
-      paymentStatus: draft.paymentStatus,
-      paymentRef: draft.paymentRef.trim(),
-      userId: draft.userId.trim(),
-      password: draft.password.trim(),
-      notes: draft.notes.trim(),
-      updatedAt: nowIso,
-      appliedAt:
-        draft.status === 'Applied - Payment Pending' ||
-        draft.status === 'Paid & Confirmed'
-          ? nowIso
-          : '',
-    };
-    onRequestSave(record);
+    const record = buildJobRecord();
+    const sourceIdx = hasExtracted ? (posts.length > 0 ? selectedPostIdx : 0) : undefined;
+    onRequestSave(record, sourceIdx);
   };
 
   const resetDraft = () => {
-    setSelectedFile(null);
-    setPdfUrl('');
-    setRawText('');
-    setPosts([]);
-    setHasExtracted(false);
+    autoLoadedUrlRef.current = '';
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setError(null);
-    setDraft({
-      organization: '',
-      postName: '',
-      circularRef: '',
-      grade: '',
-      salary: '',
-      vacancies: '',
-      startDate: '',
-      endDate: '',
-      qualifications: '',
-      ageLimit: '',
-      applicationFee: '',
-      applyUrl: '',
-      status: 'Studying',
-      paymentStatus: 'Unpaid',
-      paymentRef: '',
-      userId: '',
-      password: '',
-      notes: '',
-    });
+    setPreviewError(null);
+    replacePreviewBlob(null);
+    onSessionChange(createEmptyExtractSession(''));
   };
+
+  const openDatePicker = (ref: React.RefObject<HTMLInputElement | null>) => {
+    const el = ref.current;
+    if (!el) return;
+    if (typeof el.showPicker === 'function') {
+      try {
+        el.showPicker();
+        return;
+      } catch {
+        // fallback to focus
+      }
+    }
+    el.focus();
+  };
+
+  const hasPreviewPane =
+    mode !== 'text' && (Boolean(previewUrl) || previewLoading || Boolean(previewError));
+  const isImagePreview = previewMime.startsWith('image/');
+  const startDateNeedsCheck = hasExtracted && !isValidIsoDate(draft.startDate);
+  const endDateNeedsCheck = hasExtracted && !isValidIsoDate(draft.endDate);
+  const safeExternalPdfUrl = isSafeHttpUrl(pdfUrl.trim()) ? pdfUrl.trim() : null;
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold tracking-tight text-slate-900">
-          Extract circular details
-        </h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Upload a government or private circular PDF/image, paste its PDF link,
-          or drop in raw notice text to populate every column before saving to
-          your Google Sheet.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-slate-900">
+            Extract circular details
+          </h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Upload a circular PDF/image or paste a link — preview the original
+            side by side so you can cross-check dates, salary, and details
+            before saving.
+          </p>
+        </div>
+
+        {hasPreviewPane && (
+          <button
+            type="button"
+            onClick={() => setShowPreview((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+          >
+            {showPreview ? (
+              <>
+                <EyeOff className="h-3.5 w-3.5" />
+                Hide PDF preview
+              </>
+            ) : (
+              <>
+                <Eye className="h-3.5 w-3.5" />
+                Show PDF preview
+              </>
+            )}
+          </button>
+        )}
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Source Input Column */}
-        <section className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5">
-          <div
-            role="tablist"
-            aria-label="Circular source type"
-            className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-1"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'upload'}
-              onClick={() => {
-                setMode('upload');
-                setError(null);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'upload'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+      {/* Top: Source input bar */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+          <div className="lg:w-[300px] shrink-0">
+            <div
+              role="tablist"
+              aria-label="Circular source type"
+              className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1"
             >
-              <FileUp className="h-3.5 w-3.5" />
-              Upload PDF
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'url'}
-              onClick={() => {
-                setMode('url');
-                setError(null);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'url'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              PDF Link
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'text'}
-              onClick={() => {
-                setMode('text');
-                setError(null);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'text'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <FileText className="h-3.5 w-3.5" />
-              Paste Text
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'upload'}
+                onClick={() => {
+                  onSessionChange((prev) => ({ ...prev, mode: 'upload' }));
+                  setError(null);
+                  setPreviewError(null);
+                  if (selectedFile) handleSelectFile(selectedFile);
+                  else replacePreviewBlob(null);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  mode === 'upload'
+                    ? 'bg-white text-teal-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                Upload PDF
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'url'}
+                onClick={() => {
+                  autoLoadedUrlRef.current = '';
+                  onSessionChange((prev) => ({ ...prev, mode: 'url' }));
+                  setError(null);
+                  setPreviewError(null);
+                  replacePreviewBlob(null);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  mode === 'url'
+                    ? 'bg-white text-teal-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                PDF Link
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'text'}
+                onClick={() => {
+                  onSessionChange((prev) => ({ ...prev, mode: 'text' }));
+                  setError(null);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  mode === 'text'
+                    ? 'bg-white text-teal-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Paste Text
+              </button>
+            </div>
           </div>
 
-          <div className="mt-5">
+          <div className="min-w-0 flex-1 space-y-3">
             {mode === 'upload' && (
               <div>
                 <input
@@ -319,24 +683,34 @@ export function ExtractCircularView({
                   accept="application/pdf,image/png,image/jpeg,image/webp"
                   onChange={(e) => {
                     const file = e.target.files?.[0] || null;
-                    setSelectedFile(file);
-                    setError(null);
+                    handleSelectFile(file);
                   }}
                   className="hidden"
                 />
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex w-full flex-col items-center justify-center rounded-md border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center transition-colors hover:border-teal-600 hover:bg-teal-50/40"
+                  className="flex w-full items-center justify-between gap-4 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-3.5 text-left transition-colors hover:border-teal-600 hover:bg-teal-50/40"
                 >
-                  <FileUp className="h-6 w-6 text-slate-400" />
-                  <span className="mt-2.5 text-sm font-medium text-slate-800">
-                    {selectedFile ? selectedFile.name : 'Choose circular PDF or image'}
-                  </span>
-                  <span className="mt-1 text-xs text-slate-500">
-                    {selectedFile
-                      ? `${(selectedFile.size / 1024 / 1024).toFixed(2)} MB · Ready to extract`
-                      : 'Supports PDF, PNG, JPG, or WEBP up to 14 MB (English & Bangla circulars)'}
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-teal-700 shadow-xs border border-slate-200">
+                      <FileUp className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-slate-900">
+                        {selectedFile
+                          ? selectedFile.name
+                          : 'Choose circular PDF or image'}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {selectedFile
+                          ? `${(selectedFile.size / 1024 / 1024).toFixed(2)} MB · Preview ready below`
+                          : 'PDF, PNG, JPG, or WEBP up to 14 MB (English & Bangla circulars)'}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="hidden sm:inline-block rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap shrink-0">
+                    {selectedFile ? 'Change file' : 'Browse'}
                   </span>
                 </button>
               </div>
@@ -344,109 +718,245 @@ export function ExtractCircularView({
 
             {mode === 'url' && (
               <div>
-                <label className="block">
-                  <span className="mb-1.5 block text-xs font-medium text-slate-700">
-                    Direct public PDF or image URL
-                  </span>
+                <div className="flex flex-col gap-2 sm:flex-row">
                   <input
                     type="url"
                     value={pdfUrl}
-                    onChange={(e) => setPdfUrl(e.target.value)}
+                    onChange={(e) =>
+                      onSessionChange((prev) => ({ ...prev, pdfUrl: e.target.value }))
+                    }
                     placeholder="https://example.gov.bd/circular-2026.pdf"
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    className="w-full flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                   />
-                </label>
-                <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                  If a portal requires login or blocks direct downloads, save
-                  the PDF and switch to the Upload PDF tab.
+                  <button
+                    type="button"
+                    disabled={previewLoading || !safeExternalPdfUrl}
+                    onClick={() => void loadUrlPreview(pdfUrl)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    {previewLoading ? 'Loading preview...' : 'Preview PDF'}
+                  </button>
+                </div>
+                <p className="mt-1.5 text-xs text-slate-500">
+                  Direct public PDF/image links load right beside the form so
+                  you can double-check application dates.
                 </p>
               </div>
             )}
 
             {mode === 'text' && (
-              <div>
-                <label className="block">
-                  <span className="mb-1.5 block text-xs font-medium text-slate-700">
-                    Circular text or job description
-                  </span>
-                  <textarea
-                    rows={7}
-                    value={rawText}
-                    onChange={(e) => setRawText(e.target.value)}
-                    placeholder="Paste job circular text including post name, grade, salary scale, start/end dates, fee, and required qualifications..."
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                  />
-                </label>
-              </div>
+              <textarea
+                rows={4}
+                value={rawText}
+                onChange={(e) =>
+                  onSessionChange((prev) => ({ ...prev, rawText: e.target.value }))
+                }
+                placeholder="Paste job circular text including post name, grade, salary scale, start/end dates, fee, and required qualifications..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+              />
             )}
-          </div>
 
-          {error && (
-            <p role="alert" className="mt-3 text-xs font-medium text-red-700">
-              {error}
-            </p>
-          )}
-
-          <div className="mt-5 flex items-center gap-2.5">
-            <button
-              type="button"
-              disabled={extracting}
-              onClick={handleExtract}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-md bg-teal-700 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
-            >
-              {extracting ? 'Reading circular...' : 'Extract details'}
-              {!extracting && <ArrowRight className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={resetDraft}
-              className="rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              Clear
-            </button>
-          </div>
-
-          {posts.length > 1 && (
-            <div className="mt-6 border-t border-slate-200 pt-4">
-              <p className="text-xs font-semibold text-slate-800">
-                {posts.length} positions found in this circular — pick one to load:
+            {error && (
+              <p role="alert" className="text-xs font-medium text-red-700">
+                {error}
               </p>
-              <div className="mt-2.5 divide-y divide-slate-200 rounded-md border border-slate-200">
-                {posts.map((post, idx) => (
+            )}
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={extracting}
+                onClick={handleExtract}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-teal-700 to-teal-600 px-5 py-2.5 text-sm font-medium text-white shadow-xs transition-all hover:from-teal-800 hover:to-teal-700 disabled:opacity-60 whitespace-nowrap"
+              >
+                {extracting ? 'Reading circular...' : 'Extract details'}
+                {!extracting && <ArrowRight className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={resetDraft}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5 text-slate-500" />
+                {hasExtracted ? 'Clear extracted info' : 'Clear'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Saved session persistence banner */}
+        {savedPostIndices.length > 0 && (
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+            <div className="flex items-center gap-2 text-xs text-emerald-950">
+              <CheckCheck className="h-4 w-4 shrink-0 text-emerald-700" />
+              <span>
+                {posts.length > 1
+                  ? `${savedPostIndices.length} of ${posts.length} extracted positions saved to Google Sheets. This list stays here until you clear it.`
+                  : 'Saved to Google Sheets. This extracted circular stays available until you clear it.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onViewLedger}
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100/60 whitespace-nowrap"
+              >
+                View in Ledger
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={resetDraft}
+                className="rounded-md px-2.5 py-1.5 text-xs font-medium text-emerald-900/80 transition-colors hover:bg-emerald-100/60 hover:text-emerald-950 whitespace-nowrap"
+              >
+                Clear info
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Multi-post selector grid with multi-select checkboxes & batch save */}
+        {posts.length > 1 && (
+          <div className="mt-5 border-t border-slate-200 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-slate-900">
+                  {posts.length} positions found in this circular
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Check multiple positions to save together, or click a position title to review and edit it below.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 text-[11px]">
                   <button
-                    key={`${post.postName}-${idx}`}
                     type="button"
-                    onClick={() => applyPostOption(idx)}
-                    className={`flex w-full items-start justify-between gap-3 px-3 py-2.5 text-left transition-colors ${
-                      selectedPostIdx === idx
-                        ? 'bg-teal-50/70'
-                        : 'bg-white hover:bg-slate-50'
+                    onClick={selectAllPosts}
+                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    Select all
+                  </button>
+                  {savedPostIndices.length > 0 && savedPostIndices.length < posts.length && (
+                    <button
+                      type="button"
+                      onClick={selectUnsavedPosts}
+                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-teal-800 transition-colors hover:bg-teal-50 whitespace-nowrap"
+                    >
+                      Select unsaved ({posts.length - savedPostIndices.length})
+                    </button>
+                  )}
+                  {checkedPostIndices.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearCheckedPosts}
+                      className="rounded-md px-2 py-1.5 font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 whitespace-nowrap"
+                    >
+                      Clear selection
+                    </button>
+                  )}
+                </div>
+
+                {checkedPostIndices.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleSaveSelectedBatch}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {saving
+                      ? 'Saving...'
+                      : `Save ${checkedPostIndices.length} selected to Sheet`}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {posts.map((post, idx) => {
+                const isChecked = checkedPostIndices.includes(idx);
+                const isActive = selectedPostIdx === idx;
+                const isSaved = savedPostIndices.includes(idx);
+
+                return (
+                  <div
+                    key={`${post.postName}-${idx}`}
+                    className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors ${
+                      isActive
+                        ? 'border-teal-600 bg-teal-50/70'
+                        : isChecked
+                          ? 'border-teal-400 bg-teal-50/35'
+                          : isSaved
+                            ? 'border-emerald-200 bg-emerald-50/30'
+                            : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-slate-900">
-                        {post.postName}
-                      </p>
-                      <p className="mt-0.5 font-mono text-[11px] text-slate-500 font-tabular">
-                        {[post.grade, post.salary, post.vacancies ? `${post.vacancies} posts` : '']
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={isChecked}
+                      aria-label={`Select ${post.postName}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleCheckPost(idx);
+                      }}
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                        isChecked
+                          ? 'border-teal-700 bg-teal-700 text-white'
+                          : 'border-slate-300 bg-white hover:border-teal-600'
+                      }`}
+                    >
+                      {isChecked && <Check className="h-3 w-3 stroke-[3]" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => applyPostOption(idx)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="truncate text-xs font-semibold text-slate-900">
+                          {post.postName}
+                        </p>
+                        {isSaved ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                            <Check className="h-2.5 w-2.5" />
+                            Saved
+                          </span>
+                        ) : isActive ? (
+                          <span className="shrink-0 text-[10px] font-medium text-teal-800">
+                            Editing
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500 font-tabular">
+                        {[
+                          post.grade,
+                          post.salary,
+                          post.vacancies ? `${post.vacancies} posts` : '',
+                        ]
                           .filter(Boolean)
                           .join(' · ') || 'Details loaded'}
                       </p>
-                    </div>
-                    {selectedPostIdx === idx && (
-                      <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-700" />
-                    )}
-                  </button>
-                ))}
-              </div>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-          )}
-        </section>
+          </div>
+        )}
+      </section>
 
+      {/* Main Split Workspace: Form + Side-by-Side Circular Preview */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Review & Save Form */}
         <form
           onSubmit={handleSaveSubmit}
-          className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-7"
+          className={`rounded-xl border border-slate-200 bg-white p-5 sm:p-6 ${
+            hasPreviewPane && showPreview ? 'xl:col-span-6' : 'xl:col-span-12'
+          }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
             <div>
@@ -455,8 +965,8 @@ export function ExtractCircularView({
               </h3>
               <p className="text-xs text-slate-500">
                 {hasExtracted
-                  ? 'Extracted fields ready — verify dates and post details before saving.'
-                  : 'Extract a circular on the left or enter details manually.'}
+                  ? 'Double-check Start Date & End Date against the PDF preview before saving.'
+                  : 'Extract a circular above or enter details manually.'}
               </p>
             </div>
           </div>
@@ -469,7 +979,7 @@ export function ExtractCircularView({
               <input
                 type="text"
                 value={draft.organization}
-                onChange={(e) => setDraft({ ...draft, organization: e.target.value })}
+                onChange={(e) => updateDraft({ ...draft, organization: e.target.value })}
                 placeholder="e.g., Bangladesh Bank / Directorate of Secondary Education"
                 className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
               />
@@ -483,11 +993,105 @@ export function ExtractCircularView({
                 type="text"
                 required
                 value={draft.postName}
-                onChange={(e) => setDraft({ ...draft, postName: e.target.value })}
+                onChange={(e) => updateDraft({ ...draft, postName: e.target.value })}
                 placeholder="e.g., Assistant Programmer"
                 className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
               />
             </label>
+
+            {/* Start Date with calendar picker & verification warning */}
+            <div className="block">
+              <span className="mb-1 block text-xs font-medium text-slate-700">
+                Application Start Date
+              </span>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  value={draft.startDate}
+                  onChange={(e) => updateDraft({ ...draft, startDate: e.target.value })}
+                  placeholder="YYYY-MM-DD"
+                  className={`w-full rounded-md border px-3 py-2 pr-9 font-mono text-xs text-slate-900 font-tabular focus:outline-none focus:ring-2 ${
+                    startDateNeedsCheck
+                      ? 'border-amber-400 bg-amber-50/40 focus:border-amber-600 focus:ring-amber-500/20'
+                      : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
+                  }`}
+                />
+                <input
+                  ref={startDatePickerRef}
+                  type="date"
+                  value={isValidIsoDate(draft.startDate) ? draft.startDate : ''}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      updateDraft({ ...draft, startDate: e.target.value });
+                    }
+                  }}
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-2 h-5 w-5 opacity-0"
+                />
+                <button
+                  type="button"
+                  onClick={() => openDatePicker(startDatePickerRef)}
+                  title="Pick start date"
+                  className="absolute right-2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-teal-700"
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {startDateNeedsCheck && (
+                <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-800">
+                  <AlertCircle className="h-3 w-3 shrink-0" />
+                  Verify start date in the PDF preview
+                </p>
+              )}
+            </div>
+
+            {/* End Date with calendar picker & verification warning */}
+            <div className="block">
+              <span className="mb-1 block text-xs font-medium text-slate-700">
+                Application End Date (Deadline)
+              </span>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  value={draft.endDate}
+                  onChange={(e) => updateDraft({ ...draft, endDate: e.target.value })}
+                  placeholder="YYYY-MM-DD"
+                  className={`w-full rounded-md border px-3 py-2 pr-9 font-mono text-xs text-slate-900 font-tabular focus:outline-none focus:ring-2 ${
+                    endDateNeedsCheck
+                      ? 'border-amber-400 bg-amber-50/40 focus:border-amber-600 focus:ring-amber-500/20'
+                      : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
+                  }`}
+                />
+                <input
+                  ref={endDatePickerRef}
+                  type="date"
+                  value={isValidIsoDate(draft.endDate) ? draft.endDate : ''}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      updateDraft({ ...draft, endDate: e.target.value });
+                    }
+                  }}
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-2 h-5 w-5 opacity-0"
+                />
+                <button
+                  type="button"
+                  onClick={() => openDatePicker(endDatePickerRef)}
+                  title="Pick end date"
+                  className="absolute right-2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-teal-700"
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {endDateNeedsCheck && (
+                <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-800">
+                  <AlertCircle className="h-3 w-3 shrink-0" />
+                  Verify deadline in the PDF preview
+                </p>
+              )}
+            </div>
 
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-slate-700">
@@ -496,7 +1100,7 @@ export function ExtractCircularView({
               <input
                 type="text"
                 value={draft.grade}
-                onChange={(e) => setDraft({ ...draft, grade: e.target.value })}
+                onChange={(e) => updateDraft({ ...draft, grade: e.target.value })}
                 placeholder="e.g., Grade-9"
                 className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
               />
@@ -509,34 +1113,8 @@ export function ExtractCircularView({
               <input
                 type="text"
                 value={draft.salary}
-                onChange={(e) => setDraft({ ...draft, salary: e.target.value })}
+                onChange={(e) => updateDraft({ ...draft, salary: e.target.value })}
                 placeholder="e.g., BDT 22,000 - 53,060"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 font-tabular focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-              />
-            </label>
-
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
-                Application Start Date
-              </span>
-              <input
-                type="text"
-                value={draft.startDate}
-                onChange={(e) => setDraft({ ...draft, startDate: e.target.value })}
-                placeholder="YYYY-MM-DD"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 font-tabular focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-              />
-            </label>
-
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
-                Application End Date (Deadline)
-              </span>
-              <input
-                type="text"
-                value={draft.endDate}
-                onChange={(e) => setDraft({ ...draft, endDate: e.target.value })}
-                placeholder="YYYY-MM-DD"
                 className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 font-tabular focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
               />
             </label>
@@ -548,7 +1126,7 @@ export function ExtractCircularView({
               <input
                 type="text"
                 value={draft.circularRef}
-                onChange={(e) => setDraft({ ...draft, circularRef: e.target.value })}
+                onChange={(e) => updateDraft({ ...draft, circularRef: e.target.value })}
                 className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
               />
             </label>
@@ -560,7 +1138,7 @@ export function ExtractCircularView({
               <input
                 type="text"
                 value={draft.vacancies}
-                onChange={(e) => setDraft({ ...draft, vacancies: e.target.value })}
+                onChange={(e) => updateDraft({ ...draft, vacancies: e.target.value })}
                 className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 font-tabular focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
               />
             </label>
@@ -572,7 +1150,7 @@ export function ExtractCircularView({
               <textarea
                 rows={2}
                 value={draft.qualifications}
-                onChange={(e) => setDraft({ ...draft, qualifications: e.target.value })}
+                onChange={(e) => updateDraft({ ...draft, qualifications: e.target.value })}
                 placeholder="Degree, CGPA, skills, and experience requirements..."
                 className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
               />
@@ -585,7 +1163,7 @@ export function ExtractCircularView({
               <input
                 type="text"
                 value={draft.applicationFee}
-                onChange={(e) => setDraft({ ...draft, applicationFee: e.target.value })}
+                onChange={(e) => updateDraft({ ...draft, applicationFee: e.target.value })}
                 placeholder="e.g., BDT 223 via Teletalk SMS"
                 className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
               />
@@ -598,7 +1176,7 @@ export function ExtractCircularView({
               <input
                 type="text"
                 value={draft.ageLimit}
-                onChange={(e) => setDraft({ ...draft, ageLimit: e.target.value })}
+                onChange={(e) => updateDraft({ ...draft, ageLimit: e.target.value })}
                 placeholder="e.g., 18-30 years"
                 className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
               />
@@ -611,7 +1189,7 @@ export function ExtractCircularView({
               <input
                 type="url"
                 value={draft.applyUrl}
-                onChange={(e) => setDraft({ ...draft, applyUrl: e.target.value })}
+                onChange={(e) => updateDraft({ ...draft, applyUrl: e.target.value })}
                 placeholder="https://..."
                 className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
               />
@@ -619,19 +1197,29 @@ export function ExtractCircularView({
           </div>
 
           <div className="mt-5 border-t border-slate-200 pt-4">
-            <p className="text-xs font-semibold text-slate-800">
-              Application &amp; admit-card tracking (update now or after payment)
-            </p>
-            <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="block">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <label className="block sm:col-span-2">
                 <span className="mb-1 block text-xs font-medium text-slate-700">
-                  Application Status
+                  Initial Application Status
                 </span>
                 <select
                   value={draft.status}
-                  onChange={(e) =>
-                    setDraft({ ...draft, status: e.target.value as ApplicationStatus })
-                  }
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as ApplicationStatus;
+                    updateDraft((prev) => ({
+                      ...prev,
+                      status: nextStatus,
+                      paymentStatus:
+                        nextStatus === 'Studying'
+                          ? 'Unpaid'
+                          : nextStatus === 'Applied - Payment Pending'
+                            ? 'Pending'
+                            : nextStatus === 'Paid & Confirmed' ||
+                                nextStatus === 'Admit Card Ready'
+                              ? 'Paid'
+                              : prev.paymentStatus,
+                    }));
+                  }}
                   className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                 >
                   {APPLICATION_STATUSES.map((s) => (
@@ -642,53 +1230,63 @@ export function ExtractCircularView({
                 </select>
               </label>
 
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
-                  Payment Status
-                </span>
-                <select
-                  value={draft.paymentStatus}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      paymentStatus: e.target.value as PaymentStatus,
-                    })
-                  }
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                >
-                  {PAYMENT_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {draft.status === 'Studying' ? (
+                <p className="sm:col-span-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-600">
+                  Saving in <strong>Studying</strong> stage — payment status,
+                  72-hour alert timer, User ID, and password stay hidden until
+                  you mark it as applied.
+                </p>
+              ) : draft.status !== 'Expired' ? (
+                <>
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Payment Status
+                    </span>
+                    <select
+                      value={draft.paymentStatus}
+                      onChange={(e) =>
+                        updateDraft({
+                          ...draft,
+                          paymentStatus: e.target.value as PaymentStatus,
+                        })
+                      }
+                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    >
+                      {PAYMENT_STATUSES.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
-                  User ID (for admit card)
-                </span>
-                <input
-                  type="text"
-                  value={draft.userId}
-                  onChange={(e) => setDraft({ ...draft, userId: e.target.value })}
-                  placeholder="Optional — update after applying"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                />
-              </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      User ID (for admit card)
+                    </span>
+                    <input
+                      type="text"
+                      value={draft.userId}
+                      onChange={(e) => updateDraft({ ...draft, userId: e.target.value })}
+                      placeholder="Optional — update after applying"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
 
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
-                  Password / Key (for admit card)
-                </span>
-                <input
-                  type="text"
-                  value={draft.password}
-                  onChange={(e) => setDraft({ ...draft, password: e.target.value })}
-                  placeholder="Optional — update after payment"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                />
-              </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Password / Key (for admit card)
+                    </span>
+                    <input
+                      type="text"
+                      value={draft.password}
+                      onChange={(e) => updateDraft({ ...draft, password: e.target.value })}
+                      placeholder="Optional — update after payment"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+                </>
+              ) : null}
             </div>
           </div>
 
@@ -696,12 +1294,120 @@ export function ExtractCircularView({
             <button
               type="submit"
               disabled={saving || !draft.postName.trim()}
-              className="rounded-md bg-teal-700 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
+              className="rounded-lg bg-gradient-to-r from-teal-700 to-teal-600 px-5 py-2.5 text-sm font-medium text-white shadow-xs transition-all hover:from-teal-800 hover:to-teal-700 disabled:opacity-60 whitespace-nowrap"
             >
               {saving ? 'Saving...' : 'Save to Google Sheet'}
             </button>
           </div>
         </form>
+
+        {/* Side-by-Side PDF / Image Preview Pane */}
+        {hasPreviewPane && showPreview && (
+          <aside className="xl:col-span-6">
+            <div className="sticky top-20 overflow-hidden rounded-xl border border-slate-200 bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-slate-900">
+                    Original circular preview
+                  </p>
+                  {previewTitle && (
+                    <p className="truncate font-mono text-[11px] text-slate-500">
+                      {previewTitle}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isImagePreview && previewUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setImageZoomed((z) => !z)}
+                      title={imageZoomed ? 'Fit image' : 'Zoom in'}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    >
+                      {imageZoomed ? (
+                        <ZoomOut className="h-3.5 w-3.5" />
+                      ) : (
+                        <ZoomIn className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setExpandedPreview((e) => !e)}
+                    title={expandedPreview ? 'Compact height' : 'Taller view'}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  >
+                    {expandedPreview ? (
+                      <Minimize2 className="h-3.5 w-3.5" />
+                    ) : (
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  {(previewUrl || safeExternalPdfUrl) && (
+                    <a
+                      href={previewUrl || safeExternalPdfUrl || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Open circular in a new tab"
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-teal-800 hover:bg-slate-100"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      Open
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              <div
+                className={`w-full overflow-auto bg-slate-100 transition-all ${
+                  expandedPreview ? 'h-[820px]' : 'h-[620px]'
+                }`}
+              >
+                {previewLoading ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-slate-500">
+                    <div className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-teal-700" />
+                    <span>Loading circular preview for cross-checking...</span>
+                  </div>
+                ) : previewError ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                    <AlertCircle className="h-6 w-6 text-amber-600" />
+                    <p className="max-w-sm text-xs leading-relaxed text-slate-600">
+                      {previewError}
+                    </p>
+                    {safeExternalPdfUrl && (
+                      <a
+                        href={safeExternalPdfUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800"
+                      >
+                        Open original PDF in new tab
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
+                  </div>
+                ) : previewUrl && isImagePreview ? (
+                  <div className="flex min-h-full items-start justify-center p-3">
+                    <img
+                      src={previewUrl}
+                      alt={previewTitle || 'Circular preview'}
+                      className={`rounded border border-slate-200 bg-white shadow-xs transition-all ${
+                        imageZoomed ? 'w-[150%] max-w-none' : 'w-full h-auto'
+                      }`}
+                    />
+                  </div>
+                ) : previewUrl ? (
+                  <iframe
+                    src={previewUrl}
+                    title={previewTitle || 'Circular PDF preview'}
+                    className="h-full w-full border-0 bg-white"
+                  />
+                ) : null}
+              </div>
+            </div>
+          </aside>
+        )}
       </div>
     </div>
   );

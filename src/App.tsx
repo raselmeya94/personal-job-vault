@@ -11,6 +11,7 @@ import { googleSignIn, initAuth, logout } from './lib/firebaseAuth';
 import {
   WorkspaceApiError,
   appendJobRecord,
+  appendJobRecords,
   createVaultSpreadsheet,
   deleteJobRecord,
   ensureVaultHeaders,
@@ -29,7 +30,11 @@ import {
   ApplicationsLedger,
   type LedgerFilterKey,
 } from './components/ApplicationsLedger';
-import { ExtractCircularView } from './components/ExtractCircularView';
+import {
+  ExtractCircularView,
+  createEmptyExtractSession,
+  type ExtractSessionState,
+} from './components/ExtractCircularView';
 import { AutofillProfileView } from './components/AutofillProfileView';
 import { ExtensionStudioView } from './components/ExtensionStudioView';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -61,6 +66,9 @@ export default function App() {
   });
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
     initialExtractUrl ? 'extract' : 'home'
+  );
+  const [extractSession, setExtractSession] = useState<ExtractSessionState>(() =>
+    createEmptyExtractSession(initialExtractUrl)
   );
   const [ledgerFilter, setLedgerFilter] = useState<LedgerFilterKey>('all');
   const [spreadsheets, setSpreadsheets] = useState<SpreadsheetSummary[]>([]);
@@ -309,6 +317,7 @@ export default function App() {
     setSheetMeta(null);
     setJobs([]);
     setProfile({ ...EMPTY_AUTOFILL_PROFILE });
+    setExtractSession(createEmptyExtractSession(''));
     setNeedsAuth(true);
   };
 
@@ -392,8 +401,21 @@ export default function App() {
     }
   };
 
-  const requestSaveNewJob = (record: JobRecord) => {
+  const markExtractedPostsSaved = useCallback((indices: number[]) => {
+    if (!indices.length) return;
+    setExtractSession((prev) => ({
+      ...prev,
+      savedPostIndices: Array.from(new Set([...prev.savedPostIndices, ...indices])).sort(
+        (a, b) => a - b
+      ),
+      checkedPostIndices: prev.checkedPostIndices.filter((i) => !indices.includes(i)),
+    }));
+  }, []);
+
+  const requestSaveNewJob = (record: JobRecord, sourcePostIdx?: number) => {
     if (!token || !sheetMeta) return;
+    const stayOnExtract =
+      sourcePostIdx !== undefined && extractSession.posts.length > 1;
     setPendingConfirm({
       title: 'Add application to Google Sheet?',
       description: `Append "${record.postName}"${
@@ -405,8 +427,44 @@ export default function App() {
         await appendJobRecord(token, sheetMeta, record);
         const rows = await fetchJobRecords(token, sheetMeta);
         setJobs(rows);
-        setActiveTab('ledger');
-        showFeedback(`Saved "${record.postName}" to Google Sheets.`);
+        if (sourcePostIdx !== undefined) {
+          markExtractedPostsSaved([sourcePostIdx]);
+        }
+        if (stayOnExtract) {
+          showFeedback(
+            `Saved "${record.postName}" to Google Sheets. Other extracted positions are still ready.`
+          );
+        } else {
+          setActiveTab('ledger');
+          showFeedback(`Saved "${record.postName}" to Google Sheets.`);
+        }
+      },
+    });
+  };
+
+  const requestSaveJobsBatch = (
+    records: JobRecord[],
+    sourcePostIndices: number[]
+  ) => {
+    if (!token || !sheetMeta || !records.length) return;
+    const previewNames = records
+      .slice(0, 4)
+      .map((r) => `"${r.postName}"`)
+      .join(', ');
+    const moreText = records.length > 4 ? ` and ${records.length - 4} more` : '';
+    setPendingConfirm({
+      title: `Add ${records.length} application${records.length > 1 ? 's' : ''} to Google Sheet?`,
+      description: `Append ${previewNames}${moreText} to the "${sheetMeta.applicationsTabName}" tab of "${sheetMeta.title}".`,
+      confirmLabel: `Save ${records.length} row${records.length > 1 ? 's' : ''}`,
+      tone: 'primary',
+      action: async () => {
+        await appendJobRecords(token, sheetMeta, records);
+        const rows = await fetchJobRecords(token, sheetMeta);
+        setJobs(rows);
+        markExtractedPostsSaved(sourcePostIndices);
+        showFeedback(
+          `Saved ${records.length} job${records.length > 1 ? 's' : ''} to Google Sheets.`
+        );
       },
     });
   };
@@ -622,8 +680,11 @@ export default function App() {
             <ExtractCircularView
               token={token}
               saving={mutating}
-              initialPdfUrl={initialExtractUrl}
+              session={extractSession}
+              onSessionChange={setExtractSession}
               onRequestSave={requestSaveNewJob}
+              onRequestSaveBatch={requestSaveJobsBatch}
+              onViewLedger={() => handleNavigate('ledger')}
               onAuthExpired={handleAuthExpired}
             />
           )

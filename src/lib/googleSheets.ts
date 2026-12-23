@@ -377,6 +377,15 @@ export async function appendJobRecord(
   meta: SheetMetadata,
   job: JobRecord
 ): Promise<void> {
+  await appendJobRecords(token, meta, [job]);
+}
+
+export async function appendJobRecords(
+  token: string,
+  meta: SheetMetadata,
+  jobs: JobRecord[]
+): Promise<void> {
+  if (!jobs.length) return;
   await ensureVaultHeaders(token, meta);
   const range = encodeURIComponent(`${escapeSheetTitleForRange(meta.applicationsTabName)}!A:U`);
   await apiFetch(
@@ -384,7 +393,7 @@ export async function appendJobRecord(
     token,
     {
       method: 'POST',
-      body: JSON.stringify({ values: [recordToRow(job)] }),
+      body: JSON.stringify({ values: jobs.map((j) => recordToRow(j)) }),
     }
   );
 }

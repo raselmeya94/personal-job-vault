@@ -271,11 +271,11 @@ const CIRCULAR_SCHEMA = {
     },
     startDate: {
       type: 'string',
-      description: 'Application starting date in YYYY-MM-DD format if clearly stated, otherwise exact date text or empty string.',
+      description: 'ONLINE APPLICATION starting date in YYYY-MM-DD format (e.g. আবেদনপত্র পূরণ ও পরীক্ষার ফি জমাদান শুরুর তারিখ / Online application starts). Convert Bangla digits (০-৯) and DD/MM/YYYY dates to YYYY-MM-DD. Do NOT use the circular memo/publication date or age calculation cutoff date. Empty string if not stated.',
     },
     endDate: {
       type: 'string',
-      description: 'Application closing/ending date in YYYY-MM-DD format if clearly stated, otherwise exact date text or empty string.',
+      description: 'ONLINE APPLICATION closing/last date in YYYY-MM-DD format (e.g. আবেদনপত্র জমাদানের শেষ তারিখ ও সময় / Last date of online submission). Convert Bangla digits (০-৯) and DD/MM/YYYY dates to YYYY-MM-DD. Do NOT use the circular memo/publication date, age cutoff date, or exam date. Empty string if not stated.',
     },
     qualifications: {
       type: 'string',
@@ -336,6 +336,106 @@ function sanitizeString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+const BANGLA_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+const MONTH_NAME_MAP: Record<string, string> = {
+  jan: '01', january: '01', 'জানুয়ারি': '01', 'জানুয়ারি': '01', 'জানু': '01',
+  feb: '02', february: '02', 'ফেব্রুয়ারি': '02', 'ফেব্রুয়ারি': '02', 'ফেব্রু': '02',
+  mar: '03', march: '03', 'মার্চ': '03',
+  apr: '04', april: '04', 'এপ্রিল': '04',
+  may: '05', 'মে': '05',
+  jun: '06', june: '06', 'জুন': '06',
+  jul: '07', july: '07', 'জুলাই': '07',
+  aug: '08', august: '08', 'আগস্ট': '08', 'আগষ্ট': '08',
+  sep: '09', sept: '09', september: '09', 'সেপ্টেম্বর': '09',
+  oct: '10', october: '10', 'অক্টোবর': '10',
+  nov: '11', november: '11', 'নভেম্বর': '11',
+  dec: '12', december: '12', 'ডিসেম্বর': '12',
+};
+
+function toAsciiDigits(input: string): string {
+  return input.replace(/[০-৯]/g, (d) => BANGLA_DIGITS[d] || d);
+}
+
+function isValidYmd(y: number, m: number, d: number): boolean {
+  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const check = new Date(Date.UTC(y, m - 1, d));
+  return (
+    check.getUTCFullYear() === y &&
+    check.getUTCMonth() === m - 1 &&
+    check.getUTCDate() === d
+  );
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function normalizeIsoDate(raw: unknown): string {
+  const cleaned = toAsciiDigits(sanitizeString(raw)).replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+
+  // Already YYYY-MM-DD (optionally followed by time text)
+  const ymd = cleaned.match(/\b(20\d{2}|19\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/);
+  if (ymd) {
+    const y = Number(ymd[1]);
+    const m = Number(ymd[2]);
+    const d = Number(ymd[3]);
+    if (isValidYmd(y, m, d)) return `${y}-${pad2(m)}-${pad2(d)}`;
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY (standard in Bangladesh circulars)
+  const dmy = cleaned.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2}|19\d{2})\b/);
+  if (dmy) {
+    const first = Number(dmy[1]);
+    const second = Number(dmy[2]);
+    const year = Number(dmy[3]);
+    if (isValidYmd(year, second, first)) {
+      return `${year}-${pad2(second)}-${pad2(first)}`;
+    }
+    if (isValidYmd(year, first, second)) {
+      return `${year}-${pad2(first)}-${pad2(second)}`;
+    }
+  }
+
+  // "15 December 2026" or "১৫ ডিসেম্বর ২০২৬"
+  const dayMonthYear = cleaned.match(/(\d{1,2})\s+([^\d\s]+)\s+(20\d{2}|19\d{2})/);
+  if (dayMonthYear) {
+    const d = Number(dayMonthYear[1]);
+    const mToken = dayMonthYear[2].toLowerCase().replace(/\.$/, '');
+    const y = Number(dayMonthYear[3]);
+    const mm = MONTH_NAME_MAP[mToken];
+    if (mm && isValidYmd(y, Number(mm), d)) {
+      return `${y}-${mm}-${pad2(d)}`;
+    }
+  }
+
+  // "December 15 2026"
+  const monthDayYear = cleaned.match(/([^\d\s]+)\s+(\d{1,2})\s+(20\d{2}|19\d{2})/);
+  if (monthDayYear) {
+    const mToken = monthDayYear[1].toLowerCase().replace(/\.$/, '');
+    const d = Number(monthDayYear[2]);
+    const y = Number(monthDayYear[3]);
+    const mm = MONTH_NAME_MAP[mToken];
+    if (mm && isValidYmd(y, Number(mm), d)) {
+      return `${y}-${mm}-${pad2(d)}`;
+    }
+  }
+
+  return sanitizeString(raw);
+}
+
 function normalizeExtractedResult(raw: any, fallbackUrl: string) {
   const additionalPosts = Array.isArray(raw?.additionalPosts)
     ? raw.additionalPosts
@@ -358,8 +458,8 @@ function normalizeExtractedResult(raw: any, fallbackUrl: string) {
     grade: sanitizeString(raw?.grade),
     salary: sanitizeString(raw?.salary),
     vacancies: sanitizeString(raw?.vacancies),
-    startDate: sanitizeString(raw?.startDate),
-    endDate: sanitizeString(raw?.endDate),
+    startDate: normalizeIsoDate(raw?.startDate),
+    endDate: normalizeIsoDate(raw?.endDate),
     qualifications: sanitizeString(raw?.qualifications),
     ageLimit: sanitizeString(raw?.ageLimit),
     applicationFee: sanitizeString(raw?.applicationFee),
@@ -395,6 +495,28 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // SSRF-safe authenticated proxy so external PDF URLs can be previewed inline without X-Frame-Options issues
+  app.post('/api/preview-circular', verifyBearerToken, async (req: Request, res: Response) => {
+    const pdfUrl = typeof req.body?.pdfUrl === 'string' ? req.body.pdfUrl.trim() : '';
+    if (!pdfUrl) {
+      res.status(400).json({ error: 'Please enter a PDF or image URL to preview.' });
+      return;
+    }
+    try {
+      const fetched = await fetchCircularFileFromUrl(pdfUrl);
+      const buffer = Buffer.from(fetched.base64, 'base64');
+      res.setHeader('Content-Type', fetched.mimeType);
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.send(buffer);
+    } catch (err: any) {
+      const msg = typeof err?.message === 'string' ? err.message : 'Could not load PDF preview.';
+      const status = msg.includes('not allowed') || msg.includes('valid PDF URL') || msg.includes('did not return a PDF') ? 400 : 502;
+      res.status(status).json({ error: msg });
+    }
+  });
+
   app.post('/api/extract-circular', verifyBearerToken, async (req: Request, res: Response) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'Gemini API key is not configured. Check Settings > Secrets.' });
@@ -408,11 +530,16 @@ async function startServer() {
       const instructionPrompt =
         'Extract all job circular details accurately from the attached circular (PDF, image, or text). ' +
         'Translate Bangla or non-English headings/values into clear, concise English while keeping proper names, official post titles, circular numbers, currency figures, and URLs intact. ' +
+        'CRITICAL DATE RULES: Look carefully at EVERY page (especially bottom instruction sections and tables) for the ONLINE APPLICATION window: ' +
+        '(1) startDate = when online application submission starts (e.g., "আবেদনপত্র পূরণ ও পরীক্ষার ফি জমাদান শুরুর তারিখ ও সময়", "Online application starts", "Starting Date"). ' +
+        '(2) endDate = the final deadline for submitting the online application (e.g., "আবেদনপত্র জমাদানের শেষ তারিখ ও সময়", "Last date of submission", "Closing Date"). ' +
+        'NEVER confuse startDate/endDate with the circular memo/publication date at the top, the age-calculation cutoff date ("বয়স গণনার তারিখ"), or exam dates. ' +
+        'Convert ALL Bangla digits (০-৯) and DD/MM/YYYY or DD.MM.YYYY or month-name dates strictly into YYYY-MM-DD format (e.g., "১৫/০১/২০২৬" -> "2026-01-15"). ' +
         'If multiple job posts appear in the same circular table, put the first/main post in the top-level fields and include EVERY advertised post inside additionalPosts. ' +
-        'Convert dates to YYYY-MM-DD when unambiguous (for example 25/12/2026 -> 2026-12-25). Leave fields as empty strings if not stated—never invent or guess dates, salaries, or URLs.';
+        'Leave fields as empty strings if not stated—never invent or guess dates, salaries, or URLs.';
 
       const systemInstruction =
-        'You are a careful document reader specializing in government and private job recruitment circulars. Return only factual fields present in the source document.';
+        'You are a careful document reader specializing in Bangladesh government (Teletalk, PSC, ministries, banks) and private job recruitment circulars. Pay extra attention to Bangla numerals, DD/MM/YYYY dates, and multi-page application schedules. Return only factual fields present in the source document.';
 
       const inputParts: any[] = [];
       let fallbackUrl = cleanedSourceUrl;
@@ -476,7 +603,7 @@ async function startServer() {
               schema: CIRCULAR_SCHEMA,
             },
             generation_config: {
-              thinking_level: 'low',
+              thinking_level: candidateModel === 'gemini-helium' ? 'medium' : 'low',
             },
             store: false,
           });
