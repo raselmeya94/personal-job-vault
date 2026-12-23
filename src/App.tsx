@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ExternalLink, LogOut } from 'lucide-react';
 import {
   EMPTY_AUTOFILL_PROFILE,
   type AutofillProfile,
@@ -22,17 +21,20 @@ import {
   saveAutofillProfile,
   updateJobRecord,
 } from './lib/googleSheets';
-import { isLockedExpired } from './lib/deadlines';
+import { collectUrgentAlerts, isLockedExpired } from './lib/deadlines';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { SheetConnector } from './components/SheetConnector';
 import { HomeSummaryView } from './components/HomeSummaryView';
-import { ApplicationsLedger } from './components/ApplicationsLedger';
+import {
+  ApplicationsLedger,
+  type LedgerFilterKey,
+} from './components/ApplicationsLedger';
 import { ExtractCircularView } from './components/ExtractCircularView';
 import { AutofillProfileView } from './components/AutofillProfileView';
 import { ExtensionStudioView } from './components/ExtensionStudioView';
 import { ConfirmModal } from './components/ConfirmModal';
-
-type WorkspaceTab = 'home' | 'ledger' | 'extract' | 'profile' | 'extension';
+import { AppHeader, type WorkspaceTab } from './components/AppHeader';
+import { AppFooter } from './components/AppFooter';
 
 interface PendingConfirmation {
   title: string;
@@ -60,6 +62,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
     initialExtractUrl ? 'extract' : 'home'
   );
+  const [ledgerFilter, setLedgerFilter] = useState<LedgerFilterKey>('all');
   const [spreadsheets, setSpreadsheets] = useState<SpreadsheetSummary[]>([]);
   const [sheetsLoading, setSheetsLoading] = useState(false);
   const [sheetBusy, setSheetBusy] = useState(false);
@@ -477,6 +480,15 @@ export default function App() {
     });
   };
 
+  const urgentCount = useMemo(() => collectUrgentAlerts(jobs).length, [jobs]);
+
+  const handleNavigate = (tab: WorkspaceTab, nextFilter?: LedgerFilterKey) => {
+    if (tab === 'ledger' && nextFilter) {
+      setLedgerFilter(nextFilter);
+    }
+    setActiveTab(tab);
+  };
+
   if (isCheckingAuth) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50">
@@ -496,107 +508,21 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Strict 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-6">
-          {/* Zone 1: Single text wordmark */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('home')}
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-          >
-            JobVault
-          </button>
-
-          {/* Zone 2: 5 concise single-line nav links */}
-          {sheetMeta ? (
-            <nav
-              aria-label="Primary"
-              className="flex items-center gap-6 overflow-x-auto text-sm font-medium"
-            >
-              {(
-                [
-                  ['home', 'Home'],
-                  ['ledger', 'Ledger'],
-                  ['extract', 'Extract PDF'],
-                  ['profile', 'Autofill'],
-                  ['extension', 'Extension'],
-                ] as const
-              ).map(([tab, label]) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setActiveTab(tab)}
-                  className={`border-b-2 py-5 transition-colors whitespace-nowrap shrink-0 ${
-                    activeTab === tab
-                      ? 'border-teal-700 text-teal-800'
-                      : 'border-transparent text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </nav>
-          ) : (
-            <div />
-          )}
-
-          {/* Zone 3: 1 primary action */}
-          <div className="shrink-0">
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Sign out
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Quiet contextual sub-bar showing connected spreadsheet & account */}
-      {sheetMeta && (
-        <div className="border-b border-slate-200 bg-slate-100/70">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-2 text-xs text-slate-600">
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-              <span className="font-medium text-slate-800">
-                {sheetMeta.title}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono">{sheetMeta.applicationsTabName}</span>
-              {user?.email && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{user.email}</span>
-                </>
-              )}
-            </div>
-            <div className="flex items-center gap-4 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setSheetMeta(null);
-                  if (token) loadSheetList(token, false);
-                }}
-                className="font-medium text-slate-700 hover:text-slate-900 hover:underline whitespace-nowrap"
-              >
-                Switch sheet
-              </button>
-              <a
-                href={sheetMeta.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-medium text-teal-800 hover:underline whitespace-nowrap"
-              >
-                Open in Google Sheets
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            </div>
-          </div>
-        </div>
-      )}
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
+      <AppHeader
+        activeTab={activeTab}
+        onSelectTab={(tab) => handleNavigate(tab)}
+        user={user}
+        sheetMeta={sheetMeta}
+        urgentCount={urgentCount}
+        syncing={jobsLoading}
+        onSyncSheet={() => token && sheetMeta && loadWorkspaceData(token, sheetMeta)}
+        onSwitchSheet={() => {
+          setSheetMeta(null);
+          if (token) loadSheetList(token, false);
+        }}
+        onSignOut={handleSignOut}
+      />
 
       {pendingExtId && (
         <div className="mx-auto max-w-7xl px-6 pt-4">
@@ -660,7 +586,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="mx-auto max-w-7xl px-6 py-8">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-7 sm:px-6 sm:py-8">
         {!sheetMeta ? (
           <SheetConnector
             spreadsheets={spreadsheets}
@@ -678,15 +604,16 @@ export default function App() {
             jobs={jobs}
             profile={profile}
             loading={jobsLoading}
-            onNavigate={setActiveTab}
+            onNavigate={handleNavigate}
           />
         ) : activeTab === 'ledger' ? (
           <ApplicationsLedger
             jobs={jobs}
             loading={jobsLoading}
             error={jobsError}
+            initialFilter={ledgerFilter}
             onRefresh={() => token && loadWorkspaceData(token, sheetMeta)}
-            onOpenExtract={() => setActiveTab('extract')}
+            onOpenExtract={() => handleNavigate('extract')}
             onRequestUpdate={requestUpdateJob}
             onRequestDelete={requestDeleteJob}
           />
@@ -710,6 +637,8 @@ export default function App() {
           <ExtensionStudioView sheetMeta={sheetMeta} profile={profile} />
         )}
       </main>
+
+      <AppFooter />
 
       <ConfirmModal
         open={Boolean(pendingConfirm)}

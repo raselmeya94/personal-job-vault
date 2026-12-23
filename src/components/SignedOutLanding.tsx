@@ -1,4 +1,6 @@
+import { FileSpreadsheet } from 'lucide-react';
 import heroDeskImg from '../assets/images/jobvault_hero_desk_1797999360464.jpg';
+import { AppFooter } from './AppFooter';
 
 interface SignedOutLandingProps {
   onSignIn: () => void;
@@ -13,12 +15,17 @@ export function SignedOutLanding({
 }: SignedOutLandingProps) {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      <header className="w-full border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-8 px-5 sm:px-8">
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            JobVault
-          </span>
-          <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
+      <header className="w-full border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-8 px-5 sm:px-8">
+          <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-teal-700 to-teal-600 text-white shadow-xs">
+              <FileSpreadsheet className="h-4 w-4" />
+            </span>
+            <span className="font-display text-lg font-bold tracking-tight text-slate-900">
+              JobVault
+            </span>
+          </div>
+          <span className="text-xs font-medium text-slate-500 whitespace-nowrap shrink-0">
             Google Sheets backed
           </span>
         </div>
@@ -120,6 +127,8 @@ export function SignedOutLanding({
           </div>
         </div>
       </main>
+
+      <AppFooter />
     </div>
   );
 }

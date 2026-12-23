@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowRight,
+  ArrowUpRight,
   CheckCircle2,
   Clock,
   Download,
@@ -11,6 +12,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import type { AutofillProfile, JobRecord, SheetMetadata } from '../types';
+import type { LedgerFilterKey } from './ApplicationsLedger';
 import {
   collectUrgentAlerts,
   getDeadlineInfo,
@@ -25,7 +27,10 @@ interface HomeSummaryViewProps {
   jobs: JobRecord[];
   profile: AutofillProfile;
   loading: boolean;
-  onNavigate: (tab: 'ledger' | 'extract' | 'profile' | 'extension') => void;
+  onNavigate: (
+    tab: 'ledger' | 'extract' | 'profile' | 'extension',
+    ledgerFilter?: LedgerFilterKey
+  ) => void;
 }
 
 function getGreeting(): string {
@@ -138,11 +143,16 @@ export function HomeSummaryView({
           ? `You have ${summary.urgent.length} reminder${summary.urgent.length === 1 ? '' : 's'} to review before deadlines pass.`
           : 'Everything looks calm and organized. All payments and deadlines are on track.';
 
-  const breakdownRows = [
-    { label: 'Studying', count: summary.studying, barClass: 'bg-slate-500' },
-    { label: 'Payment pending', count: summary.unpaid, barClass: 'bg-amber-600' },
-    { label: 'Paid & admit ready', count: summary.paidOrAdmit, barClass: 'bg-teal-700' },
-    { label: 'Completed / closed', count: summary.completed, barClass: 'bg-slate-300' },
+  const breakdownRows: Array<{
+    label: string;
+    count: number;
+    barClass: string;
+    filterKey: LedgerFilterKey;
+  }> = [
+    { label: 'Studying', count: summary.studying, barClass: 'bg-slate-500', filterKey: 'studying' },
+    { label: 'Payment pending', count: summary.unpaid, barClass: 'bg-amber-600', filterKey: 'pending' },
+    { label: 'Paid & admit ready', count: summary.paidOrAdmit, barClass: 'bg-teal-700', filterKey: 'ready' },
+    { label: 'Expired / done', count: summary.completed, barClass: 'bg-slate-300', filterKey: 'done' },
   ];
 
   return (
@@ -184,15 +194,15 @@ export function HomeSummaryView({
             <button
               type="button"
               onClick={() => onNavigate('extract')}
-              className="inline-flex items-center gap-2 rounded-md bg-teal-700 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-teal-800 whitespace-nowrap"
+              className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-teal-700 to-teal-600 px-4 py-2.5 text-sm font-medium text-white shadow-xs transition-all hover:from-teal-800 hover:to-teal-700 hover:shadow-sm whitespace-nowrap"
             >
               <FileUp className="h-4 w-4" />
               Add new circular
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('ledger')}
-              className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap"
+              onClick={() => onNavigate('ledger', 'all')}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:border-slate-400 hover:bg-slate-50 whitespace-nowrap"
             >
               Open ledger
               <ArrowRight className="h-4 w-4" />
@@ -201,18 +211,32 @@ export function HomeSummaryView({
         </div>
       </section>
 
-      {/* Calm 4-Metric Summary Strip */}
-      <section className="grid grid-cols-2 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-        <div className="px-6 py-5">
-          <p className="text-xs text-slate-500">Total applications</p>
+      {/* Interactive 4-Metric Summary Strip */}
+      <section className="grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+        <button
+          type="button"
+          onClick={() => onNavigate('ledger', 'all')}
+          className="group px-6 py-5 text-left transition-colors hover:bg-slate-50/90 focus:outline-none focus-visible:bg-teal-50/40"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-slate-500">Total applications</p>
+            <ArrowUpRight className="h-3.5 w-3.5 text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-teal-700" />
+          </div>
           <p className="mt-1.5 font-mono text-3xl font-semibold text-slate-900 font-tabular">
             {loading ? '—' : summary.total}
           </p>
           <p className="mt-1 text-xs text-slate-500">Saved in your sheet</p>
-        </div>
+        </button>
 
-        <div className="px-6 py-5">
-          <p className="text-xs text-slate-500">Unpaid (72h window)</p>
+        <button
+          type="button"
+          onClick={() => onNavigate('ledger', 'pending')}
+          className="group px-6 py-5 text-left transition-colors hover:bg-amber-50/40 focus:outline-none focus-visible:bg-amber-50/60"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-slate-500">Unpaid (72h window)</p>
+            <ArrowUpRight className="h-3.5 w-3.5 text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-amber-700" />
+          </div>
           <p
             className={`mt-1.5 font-mono text-3xl font-semibold font-tabular ${
               summary.unpaid > 0 ? 'text-amber-700' : 'text-slate-900'
@@ -223,23 +247,37 @@ export function HomeSummaryView({
           <p className="mt-1 text-xs text-slate-500">
             {summary.unpaid > 0 ? 'Pay before cancellation' : 'No unpaid items'}
           </p>
-        </div>
+        </button>
 
-        <div className="px-6 py-5">
-          <p className="text-xs text-slate-500">Closing this week</p>
+        <button
+          type="button"
+          onClick={() => onNavigate('ledger', 'studying')}
+          className="group px-6 py-5 text-left transition-colors hover:bg-teal-50/35 focus:outline-none focus-visible:bg-teal-50/50"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-slate-500">Closing this week</p>
+            <ArrowUpRight className="h-3.5 w-3.5 text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-teal-700" />
+          </div>
           <p className="mt-1.5 font-mono text-3xl font-semibold text-slate-900 font-tabular">
             {loading ? '—' : summary.closingSoon}
           </p>
           <p className="mt-1 text-xs text-slate-500">Within the next 7 days</p>
-        </div>
+        </button>
 
-        <div className="px-6 py-5">
-          <p className="text-xs text-slate-500">Admit keys stored</p>
+        <button
+          type="button"
+          onClick={() => onNavigate('ledger', 'ready')}
+          className="group px-6 py-5 text-left transition-colors hover:bg-teal-50/35 focus:outline-none focus-visible:bg-teal-50/50"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-slate-500">Admit keys stored</p>
+            <ArrowUpRight className="h-3.5 w-3.5 text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-teal-700" />
+          </div>
           <p className="mt-1.5 font-mono text-3xl font-semibold text-teal-800 font-tabular">
             {loading ? '—' : summary.keysStored}
           </p>
           <p className="mt-1 text-xs text-slate-500">User ID &amp; password saved</p>
-        </div>
+        </button>
       </section>
 
       {/* Middle 2-Column Summary: Reminders + Stage Breakdown */}
@@ -279,28 +317,36 @@ export function HomeSummaryView({
           ) : (
             <ul className="mt-2 divide-y divide-slate-200">
               {summary.urgent.slice(0, 5).map((item) => (
-                <li
-                  key={`${item.jobId}-${item.kind}`}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3.5"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-slate-900">
-                      {item.postName}
-                    </p>
-                    <p className="mt-0.5 truncate text-xs text-slate-500">
-                      {item.organization || 'Saved application'}
-                    </p>
-                  </div>
-                  <span
-                    className={`inline-flex items-center gap-1.5 font-mono text-xs font-semibold font-tabular whitespace-nowrap ${
-                      item.severity === 'critical'
-                        ? 'text-red-700'
-                        : 'text-amber-700'
-                    }`}
+                <li key={`${item.jobId}-${item.kind}`}>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onNavigate(
+                        'ledger',
+                        item.kind === 'payment' ? 'pending' : 'studying'
+                      )
+                    }
+                    className="group flex w-full flex-wrap items-center justify-between gap-3 rounded-lg px-2 py-3.5 text-left transition-colors hover:bg-slate-50"
                   >
-                    <Clock className="h-3.5 w-3.5" />
-                    {item.message}
-                  </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-slate-900 group-hover:text-teal-800">
+                        {item.postName}
+                      </p>
+                      <p className="mt-0.5 truncate text-xs text-slate-500">
+                        {item.organization || 'Saved application'}
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1.5 font-mono text-xs font-semibold font-tabular whitespace-nowrap ${
+                        item.severity === 'critical'
+                          ? 'text-red-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
+                      <Clock className="h-3.5 w-3.5" />
+                      {item.message}
+                    </span>
+                  </button>
                 </li>
               ))}
             </ul>
@@ -313,20 +359,27 @@ export function HomeSummaryView({
               Application overview
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Snapshot of where your saved jobs stand right now.
+              Click any stage to filter your ledger.
             </p>
           </div>
 
-          <div className="mt-5 space-y-4">
+          <div className="mt-4 space-y-2">
             {breakdownRows.map((row) => {
               const pct =
                 summary.total > 0
                   ? Math.round((row.count / summary.total) * 100)
                   : 0;
               return (
-                <div key={row.label}>
+                <button
+                  key={row.label}
+                  type="button"
+                  onClick={() => onNavigate('ledger', row.filterKey)}
+                  className="group block w-full rounded-lg px-2 py-2 text-left transition-colors hover:bg-slate-50"
+                >
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">{row.label}</span>
+                    <span className="font-medium text-slate-700 group-hover:text-teal-800">
+                      {row.label}
+                    </span>
                     <span className="font-mono text-slate-600 font-tabular">
                       {loading ? '—' : `${row.count} (${pct}%)`}
                     </span>
@@ -337,7 +390,7 @@ export function HomeSummaryView({
                       style={{ width: `${pct}%` }}
                     />
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -397,54 +450,65 @@ export function HomeSummaryView({
               const payWin = getPaymentWindowInfo(job);
               const studyingStyle =
                 eff === 'Studying' ? getStudyingUrgencyStyle(job.endDate) : null;
+              const targetFilter: LedgerFilterKey =
+                eff === 'Studying'
+                  ? 'studying'
+                  : eff === 'Applied - Payment Pending'
+                    ? 'pending'
+                    : eff === 'Paid & Confirmed' || eff === 'Admit Card Ready'
+                      ? 'ready'
+                      : 'done';
               return (
-                <li
-                  key={`${job.id}-${job.rowNumber}`}
-                  className="flex flex-wrap items-center justify-between gap-4 py-3.5 text-sm"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-slate-900">
-                      {job.postName || 'Untitled post'}
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      {[job.organization, job.grade, job.salary]
-                        .filter(Boolean)
-                        .join(' · ') || 'Circular details saved'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 text-xs whitespace-nowrap shrink-0">
-                    <span
-                      className={`inline-flex items-center gap-1.5 font-medium ${
-                        payWin?.critical || eff === 'Expired'
-                          ? 'text-red-700'
-                          : eff === 'Paid & Confirmed' ||
-                              eff === 'Admit Card Ready'
-                            ? 'text-green-700'
-                            : eff === 'Applied - Payment Pending'
-                              ? 'text-amber-700'
-                              : studyingStyle
-                                ? studyingStyle.textClass
-                                : 'text-slate-600'
-                      }`}
-                    >
-                      {studyingStyle && (
-                        <span
-                          className={`h-2 w-2 rounded-full shrink-0 ${studyingStyle.dotClass}`}
-                        />
+                <li key={`${job.id}-${job.rowNumber}`}>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('ledger', targetFilter)}
+                    className="group flex w-full flex-wrap items-center justify-between gap-4 rounded-lg px-2 py-3.5 text-left text-sm transition-colors hover:bg-slate-50"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-slate-900 group-hover:text-teal-800">
+                        {job.postName || 'Untitled post'}
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        {[job.organization, job.grade, job.salary]
+                          .filter(Boolean)
+                          .join(' · ') || 'Circular details saved'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs whitespace-nowrap shrink-0">
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-medium ${
+                          payWin?.critical || eff === 'Expired'
+                            ? 'text-red-700'
+                            : eff === 'Paid & Confirmed' ||
+                                eff === 'Admit Card Ready'
+                              ? 'text-green-700'
+                              : eff === 'Applied - Payment Pending'
+                                ? 'text-amber-700'
+                                : studyingStyle
+                                  ? studyingStyle.textClass
+                                  : 'text-slate-600'
+                        }`}
+                      >
+                        {studyingStyle && (
+                          <span
+                            className={`h-2 w-2 rounded-full shrink-0 ${studyingStyle.dotClass}`}
+                          />
+                        )}
+                        {payWin ? payWin.label : eff}
+                      </span>
+                      {job.endDate && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-300">
+                            ·
+                          </span>
+                          <span className="font-mono text-slate-500 font-tabular">
+                            Ends {job.endDate}
+                          </span>
+                        </>
                       )}
-                      {payWin ? payWin.label : eff}
-                    </span>
-                    {job.endDate && (
-                      <>
-                        <span aria-hidden="true" className="text-slate-300">
-                          ·
-                        </span>
-                        <span className="font-mono text-slate-500 font-tabular">
-                          Ends {job.endDate}
-                        </span>
-                      </>
-                    )}
-                  </div>
+                    </div>
+                  </button>
                 </li>
               );
             })}
@@ -452,7 +516,7 @@ export function HomeSummaryView({
         )}
       </section>
 
-      {/* Calm Quick Shortcuts */}
+      {/* Interactive Quick Shortcuts */}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {(
           [
@@ -487,13 +551,18 @@ export function HomeSummaryView({
             <button
               key={item.tab}
               type="button"
-              onClick={() => onNavigate(item.tab)}
-              className="group rounded-xl border border-slate-200 bg-white p-5 text-left transition-colors hover:border-teal-600"
+              onClick={() => onNavigate(item.tab, 'all')}
+              className="group rounded-xl border border-slate-200 bg-white p-5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-teal-600/70 hover:shadow-sm"
             >
-              <Icon className="h-5 w-5 text-teal-700" />
-              <p className="mt-3 text-sm font-semibold text-slate-900 group-hover:text-teal-800">
-                {item.title}
-              </p>
+              <span className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-teal-50 text-teal-700 transition-colors group-hover:bg-teal-700 group-hover:text-white">
+                <Icon className="h-5 w-5" />
+              </span>
+              <div className="mt-3.5 flex items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-slate-900 group-hover:text-teal-800">
+                  {item.title}
+                </p>
+                <ArrowUpRight className="h-4 w-4 text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-teal-700" />
+              </div>
               <p className="mt-1 text-xs leading-relaxed text-slate-500">
                 {item.desc}
               </p>

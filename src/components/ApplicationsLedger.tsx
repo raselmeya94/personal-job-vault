@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -30,17 +30,18 @@ import {
   isLockedExpired,
 } from '../lib/deadlines';
 
+export type LedgerFilterKey = 'all' | 'studying' | 'pending' | 'ready' | 'done';
+
 interface ApplicationsLedgerProps {
   jobs: JobRecord[];
   loading: boolean;
   error: string | null;
+  initialFilter?: LedgerFilterKey;
   onRefresh: () => void;
   onOpenExtract: () => void;
   onRequestUpdate: (updated: JobRecord) => void;
   onRequestDelete: (job: JobRecord) => void;
 }
-
-type FilterKey = 'all' | 'studying' | 'pending' | 'ready' | 'done';
 
 function isSafeHttpUrl(url: string): boolean {
   try {
@@ -69,13 +70,18 @@ export function ApplicationsLedger({
   jobs,
   loading,
   error,
+  initialFilter = 'all',
   onRefresh,
   onOpenExtract,
   onRequestUpdate,
   onRequestDelete,
 }: ApplicationsLedgerProps) {
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<FilterKey>('all');
+  const [filter, setFilter] = useState<LedgerFilterKey>(initialFilter);
+
+  useEffect(() => {
+    setFilter(initialFilter);
+  }, [initialFilter]);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editingJob, setEditingJob] = useState<JobRecord | null>(null);

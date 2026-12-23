@@ -74,12 +74,12 @@ export function ExtensionStudioView({
     <div className="space-y-6">
       <div>
         <h2 className="text-xl font-bold tracking-tight text-slate-900">
-          Download Chrome extension (v1.4)
+          Download Chrome extension (v1.5)
         </h2>
         <p className="mt-1 text-sm text-slate-600">
-          A redesigned Manifest V3 mini-app with built-in Google Sign-In,
-          automatic personal Google Sheet creation for every user, repeating
-          72-hour unpaid payment alerts, and safe one-click web extraction handoff.
+          A redesigned Manifest V3 mini-app with Google Sign-In, auto Sheet
+          creation, background PDF extraction that keeps running if you switch
+          tabs, and repeating 72-hour unpaid payment alerts.
         </p>
       </div>
 
@@ -284,7 +284,7 @@ export function ExtensionStudioView({
           <div className="rounded-lg border border-slate-200 bg-slate-100 p-5">
             <div className="mb-3 flex items-center justify-between">
               <p className="text-xs font-medium text-slate-600">
-                Extension mini-app preview (v1.4)
+                Extension mini-app preview (v1.5)
               </p>
               <span className="font-mono text-[11px] text-slate-500">400 px</span>
             </div>
