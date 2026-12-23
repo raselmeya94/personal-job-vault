@@ -463,13 +463,16 @@ export function HomeSummaryView({
                   <button
                     type="button"
                     onClick={() => onNavigate('ledger', targetFilter)}
-                    className="group flex w-full flex-wrap items-center justify-between gap-4 rounded-lg px-2 py-3.5 text-left text-sm transition-colors hover:bg-slate-50"
+                    className="group flex w-full flex-col gap-2 rounded-lg px-2 py-3.5 text-left text-sm transition-colors hover:bg-slate-50 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
                   >
-                    <div className="min-w-0">
-                      <p className="truncate font-medium text-slate-900 group-hover:text-teal-800">
+                    <div className="min-w-0 flex-1">
+                      <p
+                        title={job.postName || 'Untitled post'}
+                        className="line-clamp-2 break-words font-medium text-slate-900 group-hover:text-teal-800"
+                      >
                         {job.postName || 'Untitled post'}
                       </p>
-                      <p className="mt-0.5 text-xs text-slate-500">
+                      <p className="mt-0.5 truncate text-xs text-slate-500">
                         {[job.organization, job.grade, job.salary]
                           .filter(Boolean)
                           .join(' · ') || 'Circular details saved'}

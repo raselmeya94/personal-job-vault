@@ -68,9 +68,9 @@ function buildManifest(options: ExtensionBuildOptions) {
   const manifest: Record<string, any> = {
     manifest_version: 3,
     name: 'JobVault — Personal Job Tracker',
-    version: '1.6.2',
+    version: '1.7.0',
     description:
-      'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, 2-stage background circular extraction matching the web app with keep-alive & Cancel, multi-select save, autofill portals, store admit-card keys, and repeating 72-hour unpaid payment alerts.',
+      'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, 2-stage background circular extraction, quick Applicant Copy / Admit Card Drive upload with auto stage upgrade, autofill portals, admit-card keys, and 72-hour unpaid payment alerts.',
     permissions: [
       'activeTab',
       'scripting',
@@ -384,6 +384,65 @@ function buildPopupHtml(): string {
       <!-- KEYS PANEL -->
       <main id="panel-keys" class="panel">
         <div class="card">
+          <div class="card-head">
+            <span class="card-title">Upload Applicant Copy / Admit Card</span>
+            <button id="clearDocBtn" class="text-btn hidden" type="button">Clear</button>
+          </div>
+          <p class="helper">
+            Save [UNPAID]/[PAID] Applicant Copy or Admit Card to your Google Drive folder and auto-upgrade the job stage &amp; 72h timer.
+          </p>
+
+          <input id="docFileInput" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" class="hidden-file" />
+          <label id="docDropzone" for="docFileInput" class="dropzone mini-dropzone mt-sm">
+            <div class="drop-title" id="docDropTitle">Choose Applicant Copy or Admit Card</div>
+            <div class="drop-sub" id="docDropSub">Auto-reads User ID, apply time &amp; stage · Max 14 MB</div>
+          </label>
+
+          <div id="docReviewBox" class="doc-review hidden mt-sm">
+            <div class="doc-head-row">
+              <span id="docTypeBadge" class="doc-badge">Document</span>
+              <span id="docMatchHint" class="doc-match-hint"></span>
+            </div>
+            <div class="kv-grid">
+              <label>Match to job application
+                <select id="docJobSelect">
+                  <option value="">Select a job application...</option>
+                </select>
+              </label>
+              <div class="two-col">
+                <label>Next Status
+                  <select id="docNextStatus">
+                    <option value="Studying">Studying</option>
+                    <option value="Applied - Payment Pending">Applied - Payment Pending</option>
+                    <option value="Paid & Confirmed">Paid &amp; Confirmed</option>
+                    <option value="Admit Card Ready">Admit Card Ready</option>
+                    <option value="Exam Done">Exam Done</option>
+                  </select>
+                </label>
+                <label>Payment
+                  <select id="docNextPayment">
+                    <option value="Unpaid">Unpaid</option>
+                    <option value="Pending">Pending</option>
+                    <option value="Paid">Paid</option>
+                  </select>
+                </label>
+              </div>
+              <div class="two-col">
+                <label>User ID <input id="docUserId" type="text" placeholder="e.g. ZKGW2VDL" /></label>
+                <label>Applied At <input id="docAppliedAt" type="text" placeholder="ISO / BST time" /></label>
+              </div>
+            </div>
+            <div id="docPathPreview" class="doc-path"></div>
+            <button id="saveDocBtn" class="btn-primary full mt-sm" type="button">Save to Drive &amp; Update Job</button>
+          </div>
+
+          <div id="docFeedback" class="feedback hidden">
+            <p id="docMsg" class="feedback-text"></p>
+            <button id="openDocDriveBtn" class="btn-soft full mt-sm hidden" type="button">Open Saved File in Google Drive</button>
+          </div>
+        </div>
+
+        <div class="card mt">
           <div class="card-head">
             <span class="card-title">Payment &amp; admit-card keys</span>
             <button id="loadJobsBtn" class="text-btn" type="button">Refresh</button>
@@ -1004,6 +1063,44 @@ input:focus, select:focus, textarea:focus {
 .profile-key { color: var(--muted); font-size: 11px; }
 .profile-val { font-weight: 500; color: var(--ink); text-align: right; }
 
+.mini-dropzone { padding: 11px 10px; }
+.doc-review {
+  padding: 9px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+}
+.doc-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.doc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: #1e293b;
+}
+.doc-badge.unpaid { background: #fef3c7; color: #92400e; }
+.doc-badge.paid { background: #dcfce7; color: #166534; }
+.doc-badge.admit { background: #ccfbf1; color: #115e59; }
+.doc-match-hint { font-size: 10.5px; color: var(--teal); font-weight: 600; }
+.doc-path {
+  margin-top: 8px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: #475569;
+  word-break: break-all;
+}
 .checkbox-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: #334155; line-height: 1.4; }
 .checkbox-row input { width: auto; margin-top: 2px; accent-color: var(--teal); }
 .helper { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
@@ -1813,6 +1910,8 @@ function buildPopupJs(defaults: {
 const HEADERS = ${JSON.stringify([...APPLICATION_HEADERS])};
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
+const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
+const ROOT_DRIVE_FOLDER = 'JobVault Documents';
 const PAYMENT_WINDOW_HOURS = 72;
 const MAX_UPLOAD_BYTES = 14 * 1024 * 1024;
 const EXTRACT_STALE_MS = 265000;
@@ -1832,6 +1931,10 @@ let checkedPostIndices = new Set();
 let savedPostIndices = new Set();
 let extractTickerId = null;
 let pendingHandoffUrl = '';
+let selectedDocFile = null;
+let extractedDocInfo = null;
+let selectedDocType = 'applicant_unpaid';
+let lastSavedDocDriveUrl = '';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2218,19 +2321,273 @@ async function loadJobs() {
   await setStorage({ jobvaultCachedJobs: loadedJobs.map((x) => x.row) });
 
   const sel = $('jobSelect');
+  const docSel = $('docJobSelect');
+  const prevDocVal = docSel ? docSel.value : '';
   sel.textContent = '';
+  if (docSel) docSel.textContent = '';
+
   const placeholder = document.createElement('option');
   placeholder.value = '';
   placeholder.textContent = loadedJobs.length ? 'Select a job application...' : 'No jobs saved yet';
   sel.appendChild(placeholder);
+
+  if (docSel) {
+    const dp = document.createElement('option');
+    dp.value = '';
+    dp.textContent = loadedJobs.length ? 'Select a job application...' : 'No jobs saved yet';
+    docSel.appendChild(dp);
+  }
+
   loadedJobs.forEach((item, idx) => {
+    const pay = getPaymentCountdown(item.row);
+    const label = (item.row[2] || 'Untitled') + ' — ' + (item.row[1] || '') + (pay ? ' [UNPAID]' : '');
     const opt = document.createElement('option');
     opt.value = String(idx);
-    const pay = getPaymentCountdown(item.row);
-    opt.textContent = (item.row[2] || 'Untitled') + ' — ' + (item.row[1] || '') + (pay ? ' [UNPAID]' : '');
+    opt.textContent = label;
     sel.appendChild(opt);
+    if (docSel) {
+      const dopt = document.createElement('option');
+      dopt.value = String(idx);
+      dopt.textContent = label;
+      docSel.appendChild(dopt);
+    }
   });
+  if (docSel && prevDocVal !== '' && Number(prevDocVal) < loadedJobs.length) {
+    docSel.value = prevDocVal;
+  }
   updateStatsAndAlerts();
+}
+
+function escapeDriveQueryValue(value) {
+  return String(value || '').replace(/\\\\/g, '\\\\\\\\').replace(/'/g, "\\\\'");
+}
+
+function sanitizeDriveFolderName(title) {
+  const cleaned = String(title || '')
+    .replace(/[\\\\/:*?"<>|]/g, ' ')
+    .replace(/\\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return cleaned || 'Job Application';
+}
+
+function sanitizeDriveFileName(name) {
+  const cleaned = String(name || '')
+    .replace(/[\\\\/:*?"<>|]/g, '_')
+    .replace(/\\s+/g, '_')
+    .replace(/_+/g, '_')
+    .trim()
+    .slice(0, 120);
+  return cleaned || 'document.pdf';
+}
+
+function getFileExt(file) {
+  const fromName = String(file?.name || '').split('.').pop().toLowerCase();
+  if (fromName && /^[a-z0-9]{2,5}$/.test(fromName)) return fromName;
+  if (file?.type === 'image/png') return 'png';
+  if (file?.type === 'image/jpeg') return 'jpg';
+  if (file?.type === 'image/webp') return 'webp';
+  return 'pdf';
+}
+
+function buildDocFileName(docType, userId, file) {
+  const ext = getFileExt(file);
+  const tag = userId && userId.trim() ? '_' + userId.trim().toUpperCase() : '';
+  if (docType === 'applicant_unpaid') return sanitizeDriveFileName('Applicant_Copy_UNPAID' + tag + '.' + ext);
+  if (docType === 'applicant_paid') return sanitizeDriveFileName('Applicant_Copy_PAID' + tag + '.' + ext);
+  if (docType === 'admit_card') return sanitizeDriveFileName('Admit_Card' + tag + '.' + ext);
+  return sanitizeDriveFileName(file ? file.name : 'document.pdf');
+}
+
+function normDocText(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[\\[\\]().,:;/_-]+/g, ' ')
+    .replace(/\\s+/g, ' ')
+    .trim();
+}
+
+function findBestJobIndexForDoc(ext) {
+  if (!loadedJobs.length || !ext) return -1;
+  const targetUid = String(ext.userId || '').trim().toUpperCase();
+  const names = [ext.postName, ext.postNameEnglish, ext.postNameBangla].map(normDocText).filter(Boolean);
+  const extOrg = normDocText(ext.organization);
+
+  let bestIdx = -1;
+  let bestScore = 0;
+
+  loadedJobs.forEach((item, idx) => {
+    const r = item.row || [];
+    const status = String(r[13] || 'Studying');
+    if (status === 'Expired') return;
+    let score = 0;
+    const jobPost = normDocText(r[2]);
+    const jobOrg = normDocText(r[1]);
+    const jobUid = String(r[16] || '').trim().toUpperCase();
+
+    if (targetUid && jobUid && jobUid === targetUid) score += 200;
+
+    names.forEach((n) => {
+      if (!n || !jobPost) return;
+      if (jobPost === n) score += 100;
+      else if (jobPost.includes(n) || n.includes(jobPost)) score += 65;
+      else {
+        const tokens = n.split(' ').filter((t) => t.length >= 2);
+        const hits = tokens.filter((t) => jobPost.includes(t)).length;
+        if (hits > 0 && tokens.length > 0) score += Math.round((hits / tokens.length) * 40);
+      }
+    });
+
+    if (extOrg && jobOrg && (jobOrg.includes(extOrg) || extOrg.includes(jobOrg))) score += 25;
+    if (ext.documentType === 'applicant_unpaid' && status === 'Studying') score += 15;
+    else if (ext.documentType === 'applicant_paid' && status === 'Applied - Payment Pending') score += 15;
+    else if (ext.documentType === 'admit_card' && (status === 'Paid & Confirmed' || status === 'Applied - Payment Pending')) score += 15;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = idx;
+    }
+  });
+
+  return bestScore >= 20 ? bestIdx : -1;
+}
+
+function suggestDocStage(docType, row) {
+  const currStatus = String(row?.[13] || 'Studying');
+  const currPay = String(row?.[14] || 'Unpaid');
+  if (docType === 'admit_card') return { status: 'Admit Card Ready', payment: 'Paid' };
+  if (docType === 'applicant_paid') {
+    return { status: currStatus === 'Admit Card Ready' ? 'Admit Card Ready' : 'Paid & Confirmed', payment: 'Paid' };
+  }
+  if (docType === 'applicant_unpaid') {
+    if (currStatus === 'Paid & Confirmed' || currStatus === 'Admit Card Ready' || currStatus === 'Exam Done') {
+      return { status: currStatus, payment: currPay };
+    }
+    return { status: 'Applied - Payment Pending', payment: 'Pending' };
+  }
+  return { status: currStatus === 'Studying' ? 'Applied - Payment Pending' : currStatus, payment: currPay === 'Unpaid' ? 'Pending' : currPay };
+}
+
+function mergeDriveNotes(existingNotes, updates) {
+  const existingLines = String(existingNotes || '').split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);
+  const validUpdates = updates.filter((u) => u.prefix && u.value);
+  const prefixes = new Set(validUpdates.map((u) => u.prefix.toLowerCase()));
+  const kept = existingLines.filter((line) => {
+    const low = line.toLowerCase();
+    for (const p of prefixes) {
+      if (low.startsWith(p + ':')) return false;
+    }
+    return true;
+  });
+  return [...kept, ...validUpdates.map((u) => u.prefix + ': ' + String(u.value).trim())].join('\\n');
+}
+
+async function findOrCreateDriveFolder(folderName, parentId) {
+  const esc = escapeDriveQueryValue(folderName);
+  const parentFilter = parentId ? " and '" + escapeDriveQueryValue(parentId) + "' in parents" : '';
+  const query = "mimeType = 'application/vnd.google-apps.folder' and name = '" + esc + "' and trashed = false" + parentFilter;
+  const search = await apiFetch(
+    DRIVE_API + '?q=' + encodeURIComponent(query) + '&fields=' + encodeURIComponent('files(id,name,webViewLink)') + '&pageSize=5'
+  );
+  const first = Array.isArray(search?.files) ? search.files[0] : null;
+  if (first?.id) {
+    return {
+      id: first.id,
+      name: first.name || folderName,
+      url: first.webViewLink || 'https://drive.google.com/drive/folders/' + first.id,
+    };
+  }
+  const meta = { name: folderName, mimeType: 'application/vnd.google-apps.folder' };
+  if (parentId) meta.parents = [parentId];
+  const created = await apiFetch(
+    DRIVE_API + '?fields=' + encodeURIComponent('id,name,webViewLink'),
+    { method: 'POST', body: JSON.stringify(meta) }
+  );
+  return {
+    id: created.id,
+    name: created.name || folderName,
+    url: created.webViewLink || 'https://drive.google.com/drive/folders/' + created.id,
+  };
+}
+
+async function uploadDocToDrive(jobTitle, file, desiredFileName) {
+  const rootFolder = await findOrCreateDriveFolder(ROOT_DRIVE_FOLDER, '');
+  const folderName = sanitizeDriveFolderName(jobTitle);
+  const jobFolder = await findOrCreateDriveFolder(folderName, rootFolder.id);
+  const safeName = sanitizeDriveFileName(desiredFileName);
+
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify({ name: safeName, parents: [jobFolder.id] })], { type: 'application/json' }));
+  form.append('file', file, safeName);
+
+  const res = await fetch(
+    DRIVE_UPLOAD_API + '?uploadType=multipart&fields=' + encodeURIComponent('id,name,webViewLink,mimeType'),
+    { method: 'POST', headers: { Authorization: 'Bearer ' + accessToken }, body: form }
+  );
+  if (res.status === 401) {
+    await clearAuthToken(accessToken);
+    await removeStorage(['jobvaultAuthSession']);
+    accessToken = null;
+    showSignedOut('Your Google session expired. Please sign in again.', true);
+    throw new Error('Session expired.');
+  }
+  if (!res.ok) {
+    let msg = 'Google Drive upload failed (' + res.status + ').';
+    try {
+      const body = await res.json();
+      if (body?.error?.message) msg = body.error.message;
+    } catch (_) {}
+    throw new Error(msg);
+  }
+  const uploaded = await res.json();
+  return {
+    fileName: uploaded.name || safeName,
+    fileUrl: uploaded.webViewLink || 'https://drive.google.com/file/d/' + uploaded.id + '/view',
+    folderName: jobFolder.name,
+    folderUrl: jobFolder.url,
+  };
+}
+
+function updateDocPathPreview() {
+  const idxVal = $('docJobSelect').value;
+  const item = idxVal !== '' ? loadedJobs[Number(idxVal)] : null;
+  const folder = item
+    ? sanitizeDriveFolderName(item.row[2] || 'Job Application')
+    : sanitizeDriveFolderName(extractedDocInfo?.postNameEnglish || extractedDocInfo?.postName || 'Select a job');
+  const fileName = selectedDocFile ? buildDocFileName(selectedDocType, $('docUserId').value, selectedDocFile) : 'document.pdf';
+  $('docPathPreview').textContent = 'Drive: ' + ROOT_DRIVE_FOLDER + ' / ' + folder + ' / ' + fileName;
+}
+
+function renderDocTypeBadge(docType) {
+  const b = $('docTypeBadge');
+  b.classList.remove('unpaid', 'paid', 'admit');
+  if (docType === 'applicant_unpaid') {
+    b.textContent = "Applicant's Copy [UNPAID]";
+    b.classList.add('unpaid');
+  } else if (docType === 'applicant_paid') {
+    b.textContent = "Applicant's Copy [PAID]";
+    b.classList.add('paid');
+  } else if (docType === 'admit_card') {
+    b.textContent = 'Admit Card';
+    b.classList.add('admit');
+  } else {
+    b.textContent = 'Application Document';
+  }
+}
+
+function resetDocUploader() {
+  selectedDocFile = null;
+  extractedDocInfo = null;
+  selectedDocType = 'applicant_unpaid';
+  lastSavedDocDriveUrl = '';
+  $('docFileInput').value = '';
+  $('docDropzone').classList.remove('has-file');
+  $('docDropTitle').textContent = 'Choose Applicant Copy or Admit Card';
+  $('docDropSub').textContent = 'Auto-reads User ID, apply time & stage · Max 14 MB';
+  $('docReviewBox').classList.add('hidden');
+  $('clearDocBtn').classList.add('hidden');
+  $('openDocDriveBtn').classList.add('hidden');
+  showFeedback('docFeedback', 'docMsg', '');
 }
 
 async function syncProfileSilent() {
@@ -3056,6 +3413,174 @@ async function init() {
     }
   });
 
+  $('clearDocBtn').addEventListener('click', resetDocUploader);
+
+  $('openDocDriveBtn').addEventListener('click', () => {
+    if (lastSavedDocDriveUrl && /^https:\\/\\//i.test(lastSavedDocDriveUrl)) {
+      chrome.tabs.create({ url: lastSavedDocDriveUrl });
+    }
+  });
+
+  $('docJobSelect').addEventListener('change', () => {
+    const idxVal = $('docJobSelect').value;
+    const item = idxVal !== '' ? loadedJobs[Number(idxVal)] : null;
+    if (item) {
+      const stage = suggestDocStage(selectedDocType, item.row);
+      $('docNextStatus').value = stage.status;
+      $('docNextPayment').value = stage.payment;
+      if (!$('docUserId').value.trim() && item.row[16]) $('docUserId').value = item.row[16];
+    }
+    updateDocPathPreview();
+  });
+
+  $('docUserId').addEventListener('input', updateDocPathPreview);
+
+  $('docFileInput').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0] || null;
+    lastSavedDocDriveUrl = '';
+    $('openDocDriveBtn').classList.add('hidden');
+    if (!file) {
+      resetDocUploader();
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      showFeedback('docFeedback', 'docMsg', 'File is larger than 14 MB. Please upload a smaller PDF or image.', 'error');
+      $('docFileInput').value = '';
+      return;
+    }
+    selectedDocFile = file;
+    extractedDocInfo = null;
+    $('docDropzone').classList.add('has-file');
+    $('docDropTitle').textContent = file.name;
+    $('docDropSub').textContent = (file.size / 1024 / 1024).toFixed(2) + ' MB · Reading document...';
+    $('clearDocBtn').classList.remove('hidden');
+    showFeedback('docFeedback', 'docMsg', 'Reading User ID, post name, payment status & application time...');
+
+    try {
+      const base64 = await fileToBase64(file);
+      const base = String(config.apiBaseUrl || DEFAULTS.apiBaseUrl || '').replace(/\\/+$/, '');
+      const res = await fetch(base + '/api/extract-applicant-copy', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + accessToken,
+        },
+        body: JSON.stringify({ pdfBase64: base64, mimeType: file.type || 'application/pdf' }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || 'Could not read that document automatically.');
+
+      const ext = json.extracted || {};
+      extractedDocInfo = ext;
+      selectedDocType = ext.documentType || 'applicant_unpaid';
+      renderDocTypeBadge(selectedDocType);
+
+      const bestIdx = findBestJobIndexForDoc(ext);
+      if (bestIdx >= 0) {
+        $('docJobSelect').value = String(bestIdx);
+        $('docMatchHint').textContent = 'Auto-matched';
+      } else {
+        $('docMatchHint').textContent = 'Pick job below';
+      }
+      const matchedRow = bestIdx >= 0 ? loadedJobs[bestIdx].row : null;
+      $('docUserId').value = ext.userId || (matchedRow?.[16] || '');
+      $('docAppliedAt').value = ext.appliedAt || (matchedRow?.[20] || new Date().toISOString());
+
+      const stage = suggestDocStage(selectedDocType, matchedRow);
+      $('docNextStatus').value = stage.status;
+      $('docNextPayment').value = stage.payment;
+
+      $('docDropSub').textContent = (file.size / 1024 / 1024).toFixed(2) + ' MB · Ready to upload to Drive';
+      $('docReviewBox').classList.remove('hidden');
+      updateDocPathPreview();
+      showFeedback('docFeedback', 'docMsg', 'Details detected! Confirm the matched job and click Save to Drive & Update Job.');
+    } catch (err) {
+      selectedDocType = 'applicant_unpaid';
+      renderDocTypeBadge(selectedDocType);
+      $('docMatchHint').textContent = 'Manual pick';
+      $('docAppliedAt').value = new Date().toISOString();
+      $('docDropSub').textContent = (file.size / 1024 / 1024).toFixed(2) + ' MB · Ready (manual match)';
+      $('docReviewBox').classList.remove('hidden');
+      updateDocPathPreview();
+      showFeedback('docFeedback', 'docMsg', (err?.message || 'Could not auto-read PDF.') + ' You can still pick the job and upload to Drive.', 'warning');
+    }
+  });
+
+  $('saveDocBtn').addEventListener('click', async () => {
+    if (!selectedDocFile) {
+      showFeedback('docFeedback', 'docMsg', 'Choose a PDF or image file first.', 'error');
+      return;
+    }
+    const idxVal = $('docJobSelect').value;
+    if (idxVal === '' || !loadedJobs[Number(idxVal)]) {
+      showFeedback('docFeedback', 'docMsg', 'Please select which job application this document belongs to.', 'error');
+      return;
+    }
+    const item = loadedJobs[Number(idxVal)];
+    const userId = $('docUserId').value.trim();
+    const appliedAt = $('docAppliedAt').value.trim() || item.row[20] || new Date().toISOString();
+    const nextStatus = $('docNextStatus').value;
+    const nextPayment = $('docNextPayment').value;
+    const desiredName = buildDocFileName(selectedDocType, userId, selectedDocFile);
+    const noteLabel = selectedDocType === 'admit_card'
+      ? 'Admit Card'
+      : selectedDocType === 'applicant_paid'
+        ? 'Applicant Copy (Paid)'
+        : selectedDocType === 'applicant_unpaid'
+          ? 'Applicant Copy (Unpaid)'
+          : 'Application Document';
+
+    $('saveDocBtn').disabled = true;
+    showFeedback('docFeedback', 'docMsg', 'Uploading to Google Drive folder & updating your Sheet...');
+    try {
+      const uploaded = await uploadDocToDrive(item.row[2] || 'Job Application', selectedDocFile, desiredName);
+      const noteUpdates = [
+        { prefix: 'Drive Folder', value: uploaded.folderUrl },
+        { prefix: noteLabel, value: uploaded.fileUrl },
+      ];
+      if (extractedDocInfo?.feeDeadline && selectedDocType === 'applicant_unpaid') {
+        noteUpdates.push({ prefix: 'Fee Deadline', value: extractedDocInfo.feeDeadline });
+      }
+      if (extractedDocInfo?.paymentInstruction && selectedDocType === 'applicant_unpaid') {
+        noteUpdates.push({ prefix: 'Payment SMS', value: extractedDocInfo.paymentInstruction });
+      }
+      if (extractedDocInfo?.examDateHint && selectedDocType === 'admit_card') {
+        noteUpdates.push({ prefix: 'Exam Info', value: extractedDocInfo.examDateHint });
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedRow = [...item.row];
+      while (updatedRow.length < HEADERS.length) updatedRow.push('');
+      updatedRow[13] = nextStatus;
+      updatedRow[14] = nextPayment;
+      if (userId) updatedRow[16] = userId;
+      updatedRow[18] = mergeDriveNotes(updatedRow[18], noteUpdates);
+      updatedRow[19] = nowIso;
+      if (nextStatus === 'Applied - Payment Pending' || nextStatus === 'Paid & Confirmed' || nextStatus === 'Admit Card Ready' || !updatedRow[20]) {
+        updatedRow[20] = appliedAt;
+      }
+
+      const range = encodeURIComponent(escapeTab(config.applicationsTabName) + '!A' + item.rowNumber + ':U' + item.rowNumber);
+      await apiFetch(
+        SHEETS_API + '/' + encodeURIComponent(config.spreadsheetId) + '/values/' + range + '?valueInputOption=RAW',
+        { method: 'PUT', body: JSON.stringify({ values: [updatedRow] }) }
+      );
+      lastSavedDocDriveUrl = uploaded.fileUrl;
+      await loadJobs();
+      chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: false });
+      $('openDocDriveBtn').classList.remove('hidden');
+      showFeedback(
+        'docFeedback',
+        'docMsg',
+        'Saved "' + uploaded.fileName + '" to "' + ROOT_DRIVE_FOLDER + ' / ' + uploaded.folderName + '" and upgraded stage to ' + nextStatus + '!'
+      );
+    } catch (err) {
+      showFeedback('docFeedback', 'docMsg', err?.message || 'Drive upload failed.', 'error');
+    } finally {
+      $('saveDocBtn').disabled = false;
+    }
+  });
+
   $('loadJobsBtn').addEventListener('click', async () => {
     try {
       await loadJobs();
@@ -3184,9 +3709,9 @@ document.addEventListener('DOMContentLoaded', init);
 
 function buildReadme(options: ExtensionBuildOptions): string {
   const dedicated = (options.chromeExtensionClientId || '').trim();
-  return `# JobVault Chrome Extension (v1.6.2)
+  return `# JobVault Chrome Extension (v1.7)
 
-Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, 2-stage background circular PDF extraction (caches PDF server-side via /api/preview-circular then sends lightweight { pdfUrl, sourceUrl } to /api/extract-circular — matching the web app) with MV3 keep-alive & Cancel button, URL validation, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
+Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, 2-stage background circular PDF extraction matching the web app, quick Applicant Copy / Admit Card upload into Google Drive (\`JobVault Documents/{Job Title}/\`) with automatic stage upgrade & 72h timer start/stop, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
 
 ## Pre-configured details
 - Server URL: ${options.apiBaseUrl}
