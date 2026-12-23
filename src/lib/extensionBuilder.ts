@@ -68,9 +68,9 @@ function buildManifest(options: ExtensionBuildOptions) {
   const manifest: Record<string, any> = {
     manifest_version: 3,
     name: 'JobVault — Personal Job Tracker',
-    version: '1.6.0',
+    version: '1.6.2',
     description:
-      'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, extract circular PDFs in background with cancel & multi-select save, autofill portals, store admit-card keys, and receive repeating 72-hour unpaid payment alerts.',
+      'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, 2-stage background circular extraction matching the web app with keep-alive & Cancel, multi-select save, autofill portals, store admit-card keys, and repeating 72-hour unpaid payment alerts.',
     permissions: [
       'activeTab',
       'scripting',
@@ -1304,7 +1304,8 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
   return true;
 });
 
-const EXTRACT_TIMEOUT_MS = 90000;
+const DOWNLOAD_TIMEOUT_MS = 75000;
+const EXTRACT_TIMEOUT_MS = 180000;
 let activeExtractController = null;
 let activeExtractRunId = '';
 
@@ -1336,6 +1337,7 @@ async function setExtractError(error, opts = {}) {
   await setStorage({
     jobvaultExtractState: {
       status: 'error',
+      stage: '',
       runId: opts.runId || '',
       error,
       isHtmlError: Boolean(opts.isHtmlError),
@@ -1394,41 +1396,141 @@ async function runBackgroundExtract(payload, pdfUrl, meta = {}) {
   }
 
   const runId = 'ext_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-  const controller = new AbortController();
-  activeExtractController = controller;
+  const overallStartedAt = Date.now();
   activeExtractRunId = runId;
 
-  let timedOut = false;
-  const timeoutId = setTimeout(() => {
-    timedOut = true;
-    try { controller.abort(); } catch (_) {}
-  }, EXTRACT_TIMEOUT_MS);
+  // Keep MV3 service worker awake while waiting for slow portal downloads / AI extraction
+  const keepAliveId = setInterval(() => {
+    try {
+      chrome.runtime.getPlatformInfo(() => {});
+    } catch (_) {}
+  }, 20000);
 
-  await setStorage({
-    jobvaultExtractState: {
-      status: 'extracting',
-      runId,
-      error: '',
-      isHtmlError: false,
-      sourceType,
-      fileName,
-      pdfUrl: cleanUrl,
-      extracted: null,
-      savedPostIndices: [],
-      startedAt: Date.now(),
-      updatedAt: Date.now(),
-    },
-  });
+  let activeStage = sourceType === 'url' ? 'downloading' : 'reading';
+  let timedOut = false;
+  let timeoutId = null;
+
+  const beginStageController = (stageName, timeoutMs) => {
+    activeStage = stageName;
+    timedOut = false;
+    if (timeoutId) clearTimeout(timeoutId);
+    const ctrl = new AbortController();
+    activeExtractController = ctrl;
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      try { ctrl.abort(); } catch (_) {}
+    }, timeoutMs);
+    return ctrl;
+  };
 
   try {
+    let extractPayload = payload;
+
+    // Stage 1: For URLs, download via /api/preview-circular first so each HTTP request stays
+    // short under proxy timeouts and slow-portal failures surface immediately with real errors.
+    if (sourceType === 'url') {
+      await setStorage({
+        jobvaultExtractState: {
+          status: 'extracting',
+          stage: 'downloading',
+          runId,
+          error: '',
+          isHtmlError: false,
+          sourceType,
+          fileName,
+          pdfUrl: cleanUrl,
+          extracted: null,
+          savedPostIndices: [],
+          startedAt: overallStartedAt,
+          stageStartedAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      });
+
+      const dlCtrl = beginStageController('downloading', DOWNLOAD_TIMEOUT_MS);
+      const dlRes = await fetch(base + '/api/preview-circular', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + token,
+        },
+        body: JSON.stringify({ pdfUrl: cleanUrl }),
+        signal: dlCtrl.signal,
+      });
+
+      if (activeExtractRunId !== runId) {
+        return { ok: false, cancelled: true };
+      }
+
+      const dlContentType = (dlRes.headers.get('content-type') || '').toLowerCase();
+      if (!dlRes.ok) {
+        const errRaw = await dlRes.text();
+        if (dlContentType.includes('text/html') || /^\\s*<!doctype|^\\s*<html/i.test(errRaw)) {
+          await setExtractError(
+            'This server link returned a webpage instead of the PDF. Click below to open it in the JobVault web app and extract it.',
+            { runId, isHtmlError: true, sourceType, fileName, pdfUrl: cleanUrl }
+          );
+          return { ok: false, isHtmlError: true };
+        }
+        let errMsg = 'Could not download circular PDF from that portal link.';
+        try {
+          const parsedErr = JSON.parse(errRaw);
+          if (parsedErr?.error) errMsg = parsedErr.error;
+        } catch (_) {}
+        throw new Error(errMsg);
+      }
+
+      if (dlContentType.includes('text/html')) {
+        if (dlRes.body && typeof dlRes.body.cancel === 'function') {
+          dlRes.body.cancel().catch(() => {});
+        }
+        await setExtractError(
+          'The link returned a webpage instead of a PDF file. Download the PDF from your browser and upload it directly below.',
+          { runId, isHtmlError: false, sourceType, fileName, pdfUrl: cleanUrl }
+        );
+        return { ok: false, error: 'HTML instead of PDF.' };
+      }
+
+      // Server has already downloaded & cached the PDF in memory before sending headers.
+      // Cancel downloading the binary stream into the extension and send tiny JSON to Stage 2
+      // (identical to how the JobVault web app extracts URLs).
+      if (dlRes.body && typeof dlRes.body.cancel === 'function') {
+        dlRes.body.cancel().catch(() => {});
+      }
+      extractPayload = {
+        pdfUrl: cleanUrl,
+        sourceUrl: cleanUrl,
+      };
+    }
+
+    // Stage 2: Send file bytes (for uploads) or tiny { pdfUrl, sourceUrl } (for cached URLs)
+    await setStorage({
+      jobvaultExtractState: {
+        status: 'extracting',
+        stage: 'reading',
+        runId,
+        error: '',
+        isHtmlError: false,
+        sourceType,
+        fileName,
+        pdfUrl: cleanUrl,
+        extracted: null,
+        savedPostIndices: [],
+        startedAt: overallStartedAt,
+        stageStartedAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    });
+
+    const exCtrl = beginStageController('reading', EXTRACT_TIMEOUT_MS);
     const res = await fetch(base + '/api/extract-circular', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer ' + token,
       },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
+      body: JSON.stringify(extractPayload),
+      signal: exCtrl.signal,
     });
 
     if (activeExtractRunId !== runId) {
@@ -1465,6 +1567,7 @@ async function runBackgroundExtract(payload, pdfUrl, meta = {}) {
     await setStorage({
       jobvaultExtractState: {
         status: 'done',
+        stage: '',
         runId,
         error: '',
         isHtmlError: false,
@@ -1496,16 +1599,23 @@ async function runBackgroundExtract(payload, pdfUrl, meta = {}) {
       return { ok: false, cancelled: true };
     }
     const isAbort = err?.name === 'AbortError' || /abort/i.test(String(err?.message || ''));
+    const rawMsg = String(err?.message || '');
+    const isNetworkErr = /failed to fetch|networkerror|load failed/i.test(rawMsg);
     const msg = timedOut
-      ? 'Extraction timed out after 90s. Slow portal PDFs work faster if you download the PDF and upload it directly.'
+      ? (activeStage === 'downloading'
+          ? 'The portal took too long to send this PDF (over 75s). Download the PDF in your browser and upload it directly below.'
+          : 'Reading this circular took too long (over 3 min). Please retry, or try uploading a clearer/smaller copy.')
       : isAbort
         ? 'Extraction cancelled.'
-        : (err?.message || 'Extraction failed.');
+        : isNetworkErr
+          ? 'Could not reach ' + base + ' (' + rawMsg + '). Check your internet connection or Settings → Extraction Server URL.'
+          : (rawMsg || 'Extraction failed.');
 
     if (isAbort && !timedOut) {
       await setStorage({
         jobvaultExtractState: {
           status: 'idle',
+          stage: '',
           runId,
           error: '',
           isHtmlError: false,
@@ -1523,7 +1633,8 @@ async function runBackgroundExtract(payload, pdfUrl, meta = {}) {
     await setExtractError(msg, { runId, isHtmlError: false, sourceType, fileName, pdfUrl: cleanUrl });
     return { ok: false, error: msg };
   } finally {
-    clearTimeout(timeoutId);
+    if (timeoutId) clearTimeout(timeoutId);
+    clearInterval(keepAliveId);
     if (activeExtractRunId === runId) {
       activeExtractController = null;
       activeExtractRunId = '';
@@ -1704,7 +1815,7 @@ const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
 const PAYMENT_WINDOW_HOURS = 72;
 const MAX_UPLOAD_BYTES = 14 * 1024 * 1024;
-const EXTRACT_STALE_MS = 95000;
+const EXTRACT_STALE_MS = 265000;
 
 let config = { ...DEFAULTS };
 let cachedProfile = { ...(DEFAULTS.profile || {}) };
@@ -2258,7 +2369,7 @@ function stopExtractTicker() {
   }
 }
 
-function setExtractingUi(isExtracting, startedAtMs, sourceLabel) {
+function setExtractingUi(isExtracting, startedAtMs, sourceLabel, stage) {
   const extractBtn = $('extractBtn');
   const cancelBtn = $('cancelExtractBtn');
   if (!isExtracting) {
@@ -2268,6 +2379,8 @@ function setExtractingUi(isExtracting, startedAtMs, sourceLabel) {
     cancelBtn.classList.add('hidden');
     return;
   }
+  const activeStage = stage || 'reading';
+  const btnPrefix = activeStage === 'downloading' ? 'Downloading PDF... ' : 'Reading circular... ';
   const updateLabel = () => {
     const elapsedMs = Math.max(0, Date.now() - startedAtMs);
     if (elapsedMs >= EXTRACT_STALE_MS) {
@@ -2275,28 +2388,30 @@ function setExtractingUi(isExtracting, startedAtMs, sourceLabel) {
       extractBtn.disabled = false;
       extractBtn.textContent = 'Extract Circular Details';
       cancelBtn.classList.add('hidden');
+      const mins = Math.floor(elapsedMs / 60000);
+      const remSecs = Math.floor((elapsedMs % 60000) / 1000);
       showFeedback(
         'scanFeedback',
         'scanMsg',
-        'Background extraction took too long or stopped. Please retry, or download the PDF and upload it directly.',
+        'Stopped waiting after ' + mins + 'm ' + remSecs + 's during "' + (activeStage === 'downloading' ? 'Downloading PDF' : 'Reading circular') + '". Please retry or upload the PDF file directly.',
         'warning'
       );
       return;
     }
     const secs = Math.floor(elapsedMs / 1000);
     extractBtn.disabled = true;
-    extractBtn.textContent = 'Extracting... ' + secs + 's';
+    extractBtn.textContent = btnPrefix + secs + 's';
     cancelBtn.classList.remove('hidden');
   };
   stopExtractTicker();
   updateLabel();
   extractTickerId = setInterval(updateLabel, 1000);
-  showFeedback(
-    'scanFeedback',
-    'scanMsg',
-    'Reading ' + (sourceLabel || 'circular') + ' in the background — you can switch tabs safely or click Cancel anytime.',
-    'ok'
-  );
+  const statusMsg = activeStage === 'downloading'
+    ? 'Step 1/2: Downloading PDF from portal (slow portals can take 30–60s) — you can switch tabs safely or click Cancel.'
+    : (sourceLabel && sourceLabel !== 'circular link'
+        ? 'Reading ' + sourceLabel + ' in the background — you can switch tabs safely or click Cancel anytime.'
+        : 'Step 2/2: Extracting job details from PDF — you can switch tabs safely or click Cancel anytime.');
+  showFeedback('scanFeedback', 'scanMsg', statusMsg, 'ok');
 }
 
 function setWebHandoffVisible(visible) {
@@ -2489,7 +2604,7 @@ function applyExtractState(state) {
       ? (state.fileName || 'uploaded file')
       : 'circular link';
     setWebHandoffVisible(false);
-    setExtractingUi(true, startedAt, sourceLabel);
+    setExtractingUi(true, startedAt, sourceLabel, state.stage || (state.sourceType === 'url' ? 'downloading' : 'reading'));
     return;
   }
 
@@ -2768,7 +2883,7 @@ async function init() {
     const sourceType = file ? 'file' : 'url';
     const fileName = file ? file.name : '';
     const startedAt = Date.now();
-    setExtractingUi(true, startedAt, file ? file.name : 'circular link');
+    setExtractingUi(true, startedAt, file ? file.name : 'circular link', file ? 'reading' : 'downloading');
 
     try {
       const payload = file
@@ -3069,9 +3184,9 @@ document.addEventListener('DOMContentLoaded', init);
 
 function buildReadme(options: ExtensionBuildOptions): string {
   const dedicated = (options.chromeExtensionClientId || '').trim();
-  return `# JobVault Chrome Extension (v1.6)
+  return `# JobVault Chrome Extension (v1.6.2)
 
-Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, background circular PDF extraction with AbortController timeout & Cancel button, URL validation, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
+Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, 2-stage background circular PDF extraction (caches PDF server-side via /api/preview-circular then sends lightweight { pdfUrl, sourceUrl } to /api/extract-circular — matching the web app) with MV3 keep-alive & Cancel button, URL validation, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
 
 ## Pre-configured details
 - Server URL: ${options.apiBaseUrl}
