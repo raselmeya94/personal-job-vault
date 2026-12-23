@@ -11,7 +11,13 @@ import {
   UserRound,
 } from 'lucide-react';
 import type { AutofillProfile, JobRecord, SheetMetadata } from '../types';
-import { collectUrgentAlerts, getDeadlineInfo, getPaymentWindowInfo } from '../lib/deadlines';
+import {
+  collectUrgentAlerts,
+  getDeadlineInfo,
+  getEffectiveStatus,
+  getPaymentWindowInfo,
+  getStudyingUrgencyStyle,
+} from '../lib/deadlines';
 
 interface HomeSummaryViewProps {
   user: User | null;
@@ -65,20 +71,26 @@ export function HomeSummaryView({
 
   const summary = useMemo(() => {
     const total = jobs.length;
-    const studying = jobs.filter((j) => j.status === 'Studying').length;
-    const unpaid = jobs.filter(
-      (j) =>
+    const studying = jobs.filter((j) => getEffectiveStatus(j) === 'Studying').length;
+    const unpaid = jobs.filter((j) => {
+      const eff = getEffectiveStatus(j);
+      return (
+        eff !== 'Expired' &&
         j.paymentStatus !== 'Paid' &&
-        (j.status === 'Applied - Payment Pending' || j.paymentStatus === 'Pending')
-    ).length;
-    const paidOrAdmit = jobs.filter(
-      (j) => j.status === 'Paid & Confirmed' || j.status === 'Admit Card Ready'
-    ).length;
-    const completed = jobs.filter(
-      (j) => j.status === 'Exam Done' || j.status === 'Expired'
-    ).length;
+        (eff === 'Applied - Payment Pending' || j.paymentStatus === 'Pending')
+      );
+    }).length;
+    const paidOrAdmit = jobs.filter((j) => {
+      const eff = getEffectiveStatus(j);
+      return eff === 'Paid & Confirmed' || eff === 'Admit Card Ready';
+    }).length;
+    const completed = jobs.filter((j) => {
+      const eff = getEffectiveStatus(j);
+      return eff === 'Exam Done' || eff === 'Expired';
+    }).length;
     const closingSoon = jobs.filter((j) => {
-      if (j.status === 'Exam Done' || j.status === 'Expired') return false;
+      const eff = getEffectiveStatus(j);
+      if (eff === 'Exam Done' || eff === 'Expired') return false;
       const d = getDeadlineInfo(j.endDate);
       return d && !d.expired && d.daysLeft <= 7;
     }).length;
@@ -381,7 +393,10 @@ export function HomeSummaryView({
         ) : (
           <ul className="divide-y divide-slate-200">
             {summary.recent.map((job) => {
+              const eff = getEffectiveStatus(job);
               const payWin = getPaymentWindowInfo(job);
+              const studyingStyle =
+                eff === 'Studying' ? getStudyingUrgencyStyle(job.endDate) : null;
               return (
                 <li
                   key={`${job.id}-${job.rowNumber}`}
@@ -399,18 +414,25 @@ export function HomeSummaryView({
                   </div>
                   <div className="flex items-center gap-3 text-xs whitespace-nowrap shrink-0">
                     <span
-                      className={`font-medium ${
-                        payWin?.critical
+                      className={`inline-flex items-center gap-1.5 font-medium ${
+                        payWin?.critical || eff === 'Expired'
                           ? 'text-red-700'
-                          : job.status === 'Paid & Confirmed' ||
-                              job.status === 'Admit Card Ready'
+                          : eff === 'Paid & Confirmed' ||
+                              eff === 'Admit Card Ready'
                             ? 'text-green-700'
-                            : job.status === 'Applied - Payment Pending'
+                            : eff === 'Applied - Payment Pending'
                               ? 'text-amber-700'
-                              : 'text-slate-600'
+                              : studyingStyle
+                                ? studyingStyle.textClass
+                                : 'text-slate-600'
                       }`}
                     >
-                      {payWin ? payWin.label : job.status}
+                      {studyingStyle && (
+                        <span
+                          className={`h-2 w-2 rounded-full shrink-0 ${studyingStyle.dotClass}`}
+                        />
+                      )}
+                      {payWin ? payWin.label : eff}
                     </span>
                     {job.endDate && (
                       <>

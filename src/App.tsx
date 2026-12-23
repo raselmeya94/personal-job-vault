@@ -22,6 +22,7 @@ import {
   saveAutofillProfile,
   updateJobRecord,
 } from './lib/googleSheets';
+import { isLockedExpired } from './lib/deadlines';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { SheetConnector } from './components/SheetConnector';
 import { HomeSummaryView } from './components/HomeSummaryView';
@@ -409,6 +410,16 @@ export default function App() {
 
   const requestUpdateJob = (updated: JobRecord) => {
     if (!token || !sheetMeta) return;
+    const existing = jobs.find(
+      (j) => j.id === updated.id && j.rowNumber === updated.rowNumber
+    );
+    if (existing && isLockedExpired(existing)) {
+      showFeedback(
+        'This application expired before applying, so status and payment updates are locked.',
+        'error'
+      );
+      return;
+    }
     setPendingConfirm({
       title: 'Update row in Google Sheet?',
       description: `Update row ${updated.rowNumber} for "${updated.postName}" (Status: ${updated.status}, Payment: ${updated.paymentStatus}${

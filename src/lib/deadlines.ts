@@ -1,4 +1,4 @@
-import type { JobRecord } from '../types';
+import type { ApplicationStatus, JobRecord } from '../types';
 
 export const PAYMENT_WINDOW_HOURS = 72;
 
@@ -17,6 +17,22 @@ export interface PaymentWindowInfo {
   urgent: boolean; // <= 24h left or overdue
   critical: boolean; // <= 12h left or overdue
   deadlineIso: string;
+}
+
+export type StudyingUrgencyLevel =
+  | 'expired'
+  | 'critical'
+  | 'urgent'
+  | 'soon'
+  | 'safe'
+  | 'unknown';
+
+export interface StudyingUrgencyStyle {
+  level: StudyingUrgencyLevel;
+  label: string;
+  rowClass: string;
+  dotClass: string;
+  textClass: string;
 }
 
 export function getDeadlineInfo(endDate: string, nowMs = Date.now()): DeadlineInfo | null {
@@ -42,17 +58,119 @@ export function getDeadlineInfo(endDate: string, nowMs = Date.now()): DeadlineIn
   return { label: `${diffDays}d left`, urgent: false, expired: false, daysLeft: diffDays };
 }
 
+/**
+ * Dynamically promotes unapplied Studying rows to Expired once endDate passes,
+ * without performing silent writes to the user's Google Sheet.
+ */
+export function getEffectiveStatus(
+  job: Pick<JobRecord, 'status' | 'endDate' | 'appliedAt' | 'paymentStatus'>,
+  nowMs = Date.now()
+): ApplicationStatus {
+  if (
+    job.status === 'Studying' &&
+    !job.appliedAt.trim() &&
+    job.paymentStatus !== 'Paid'
+  ) {
+    const deadline = getDeadlineInfo(job.endDate, nowMs);
+    if (deadline?.expired) {
+      return 'Expired';
+    }
+  }
+  return job.status;
+}
+
+/**
+ * Returns true when an application expired without ever being applied/paid,
+ * meaning status and payment updates should be locked.
+ */
+export function isLockedExpired(
+  job: Pick<JobRecord, 'status' | 'endDate' | 'appliedAt' | 'paymentStatus'>,
+  nowMs = Date.now()
+): boolean {
+  const effective = getEffectiveStatus(job, nowMs);
+  if (effective !== 'Expired') return false;
+  return !job.appliedAt.trim() && job.paymentStatus !== 'Paid';
+}
+
+/**
+ * Time-based visual alert styling for jobs in the Studying stage.
+ */
+export function getStudyingUrgencyStyle(
+  endDate: string,
+  nowMs = Date.now()
+): StudyingUrgencyStyle {
+  const deadline = getDeadlineInfo(endDate, nowMs);
+  if (!deadline) {
+    return {
+      level: 'unknown',
+      label: 'No end date',
+      rowClass: 'hover:bg-slate-50/70',
+      dotClass: 'bg-slate-300',
+      textClass: 'text-slate-500',
+    };
+  }
+  if (deadline.expired) {
+    return {
+      level: 'expired',
+      label: deadline.label,
+      rowClass: 'bg-red-50/55 hover:bg-red-50/80',
+      dotClass: 'bg-red-500',
+      textClass: 'text-red-700 font-medium',
+    };
+  }
+  if (deadline.daysLeft <= 1) {
+    return {
+      level: 'critical',
+      label: deadline.daysLeft === 0 ? 'Closes today · Critical' : '1d left · Critical',
+      rowClass: 'bg-red-50/90 hover:bg-red-100/60',
+      dotClass: 'bg-red-600',
+      textClass: 'text-red-700 font-semibold',
+    };
+  }
+  if (deadline.daysLeft <= 3) {
+    return {
+      level: 'urgent',
+      label: `${deadline.daysLeft}d left · Urgent`,
+      rowClass: 'bg-amber-50/85 hover:bg-amber-100/55',
+      dotClass: 'bg-amber-500',
+      textClass: 'text-amber-800 font-semibold',
+    };
+  }
+  if (deadline.daysLeft <= 7) {
+    return {
+      level: 'soon',
+      label: `${deadline.daysLeft}d left · Soon`,
+      rowClass: 'bg-yellow-50/70 hover:bg-yellow-100/50',
+      dotClass: 'bg-yellow-500',
+      textClass: 'text-amber-700 font-medium',
+    };
+  }
+  return {
+    level: 'safe',
+    label: `${deadline.daysLeft}d left · Open`,
+    rowClass: 'bg-emerald-50/35 hover:bg-emerald-50/65',
+    dotClass: 'bg-emerald-500',
+    textClass: 'text-emerald-800 font-medium',
+  };
+}
+
 export function getPaymentWindowInfo(
-  job: Pick<JobRecord, 'status' | 'paymentStatus' | 'appliedAt' | 'updatedAt'>,
+  job: Pick<JobRecord, 'status' | 'paymentStatus' | 'appliedAt' | 'updatedAt' | 'endDate'>,
   nowMs = Date.now()
 ): PaymentWindowInfo | null {
+  const effectiveStatus = getEffectiveStatus(job, nowMs);
   if (job.paymentStatus === 'Paid') return null;
-  if (job.status === 'Paid & Confirmed' || job.status === 'Admit Card Ready' || job.status === 'Exam Done' || job.status === 'Expired') {
+  if (
+    effectiveStatus === 'Paid & Confirmed' ||
+    effectiveStatus === 'Admit Card Ready' ||
+    effectiveStatus === 'Exam Done' ||
+    effectiveStatus === 'Expired'
+  ) {
     return null;
   }
 
   const needsPaymentCountdown =
-    job.status === 'Applied - Payment Pending' ||
+    effectiveStatus === 'Applied - Payment Pending' ||
     job.paymentStatus === 'Pending' ||
     Boolean(job.appliedAt.trim());
 
@@ -122,7 +240,8 @@ export function collectUrgentAlerts(jobs: JobRecord[], nowMs = Date.now()): Urge
       continue;
     }
 
-    if (job.status === 'Studying') {
+    const effectiveStatus = getEffectiveStatus(job, nowMs);
+    if (effectiveStatus === 'Studying') {
       const deadline = getDeadlineInfo(job.endDate, nowMs);
       if (deadline && !deadline.expired && deadline.daysLeft <= 3) {
         alerts.push({

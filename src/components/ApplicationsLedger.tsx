@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   RefreshCw,
   Search,
   Trash2,
@@ -23,7 +24,10 @@ import {
 import {
   collectUrgentAlerts,
   getDeadlineInfo,
+  getEffectiveStatus,
   getPaymentWindowInfo,
+  getStudyingUrgencyStyle,
+  isLockedExpired,
 } from '../lib/deadlines';
 
 interface ApplicationsLedgerProps {
@@ -80,12 +84,14 @@ export function ApplicationsLedger({
 
   const stats = useMemo(() => {
     const total = jobs.length;
-    const paymentPending = jobs.filter(
-      (j) => j.status === 'Applied - Payment Pending' || j.paymentStatus === 'Pending'
-    ).length;
+    const paymentPending = jobs.filter((j) => {
+      const eff = getEffectiveStatus(j);
+      return eff !== 'Expired' && (eff === 'Applied - Payment Pending' || j.paymentStatus === 'Pending');
+    }).length;
     const keysStored = jobs.filter((j) => j.userId.trim() || j.password.trim()).length;
     const dueSoon = jobs.filter((j) => {
-      if (j.status === 'Exam Done' || j.status === 'Expired') return false;
+      const eff = getEffectiveStatus(j);
+      if (eff === 'Exam Done' || eff === 'Expired') return false;
       const d = getDeadlineInfo(j.endDate);
       return d && !d.expired && d.urgent;
     }).length;
@@ -95,22 +101,28 @@ export function ApplicationsLedger({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return jobs.filter((job) => {
-      if (filter === 'studying' && job.status !== 'Studying') return false;
+      const effectiveStatus = getEffectiveStatus(job);
+      if (filter === 'studying' && effectiveStatus !== 'Studying') return false;
       if (
         filter === 'pending' &&
-        job.status !== 'Applied - Payment Pending' &&
-        job.paymentStatus !== 'Pending'
+        (effectiveStatus === 'Expired' ||
+          (effectiveStatus !== 'Applied - Payment Pending' &&
+            job.paymentStatus !== 'Pending'))
       ) {
         return false;
       }
       if (
         filter === 'ready' &&
-        job.status !== 'Paid & Confirmed' &&
-        job.status !== 'Admit Card Ready'
+        effectiveStatus !== 'Paid & Confirmed' &&
+        effectiveStatus !== 'Admit Card Ready'
       ) {
         return false;
       }
-      if (filter === 'done' && job.status !== 'Exam Done' && job.status !== 'Expired') {
+      if (
+        filter === 'done' &&
+        effectiveStatus !== 'Exam Done' &&
+        effectiveStatus !== 'Expired'
+      ) {
         return false;
       }
       if (!q) return true;
@@ -122,6 +134,7 @@ export function ApplicationsLedger({
         job.userId,
         job.paymentRef,
         job.qualifications,
+        effectiveStatus,
       ]
         .join(' ')
         .toLowerCase()
@@ -143,9 +156,41 @@ export function ApplicationsLedger({
     setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const handleOpenEdit = (job: JobRecord) => {
+    if (isLockedExpired(job)) return;
+    setEditingJob(job);
+  };
+
+  const handleStatusChange = (nextStatus: ApplicationStatus) => {
+    setEditingJob((prev) => {
+      if (!prev) return null;
+      let nextPayment: PaymentStatus = prev.paymentStatus;
+      if (nextStatus === 'Studying' || nextStatus === 'Expired') {
+        nextPayment = 'Unpaid';
+      } else if (nextStatus === 'Applied - Payment Pending' && prev.paymentStatus === 'Unpaid') {
+        nextPayment = 'Pending';
+      } else if (
+        (nextStatus === 'Paid & Confirmed' || nextStatus === 'Admit Card Ready') &&
+        prev.paymentStatus !== 'Paid'
+      ) {
+        nextPayment = 'Paid';
+      }
+      return {
+        ...prev,
+        status: nextStatus,
+        paymentStatus: nextPayment,
+      };
+    });
+  };
+
   const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingJob) return;
+    const originalJob = jobs.find((j) => j.id === editingJob.id && j.rowNumber === editingJob.rowNumber);
+    if (originalJob && isLockedExpired(originalJob)) {
+      setEditingJob(null);
+      return;
+    }
     const nowIso = new Date().toISOString();
     const shouldStampApplied =
       (editingJob.status === 'Applied - Payment Pending' ||
@@ -215,7 +260,7 @@ export function ApplicationsLedger({
                       type="button"
                       onClick={() => {
                         const target = jobs.find((j) => j.id === alert.jobId);
-                        if (target) setEditingJob(target);
+                        if (target) handleOpenEdit(target);
                       }}
                       className="font-semibold underline underline-offset-2 whitespace-nowrap shrink-0"
                     >
@@ -277,7 +322,7 @@ export function ApplicationsLedger({
               ['studying', 'Studying'],
               ['pending', 'Payment Pending'],
               ['ready', 'Paid & Admit'],
-              ['done', 'Completed'],
+              ['done', 'Expired / Done'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -334,195 +379,291 @@ export function ApplicationsLedger({
           )}
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-          <table className="w-full min-w-[960px] border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                <th className="px-4 py-3">Post &amp; Organization</th>
-                <th className="px-4 py-3">Grade / Salary</th>
-                <th className="px-4 py-3">Window</th>
-                <th className="px-4 py-3">Status &amp; Payment</th>
-                <th className="px-4 py-3">Admit Credentials</th>
-                <th className="px-4 py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {filtered.map((job) => {
-                const deadline = getDeadlineInfo(job.endDate);
-                const payWin = getPaymentWindowInfo(job);
-                const revealed = Boolean(revealedIds[job.id]);
-                const safeApplyUrl = isSafeHttpUrl(job.applyUrl) ? job.applyUrl : null;
-                return (
-                  <tr
-                    key={`${job.id}-${job.rowNumber}`}
-                    className="align-top transition-colors hover:bg-slate-50/70"
-                  >
-                    <td className="px-4 py-3.5 max-w-[260px]">
-                      <p className="font-medium text-slate-900">{job.postName || 'Untitled post'}</p>
-                      <p className="mt-0.5 text-xs text-slate-600">
-                        {job.organization || 'Organization not set'}
-                      </p>
-                      {(job.qualifications || job.applicationFee) && (
-                        <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500">
-                          {job.qualifications}
-                          {job.qualifications && job.applicationFee ? ' · ' : ''}
-                          {job.applicationFee ? `Fee: ${job.applicationFee}` : ''}
-                        </p>
-                      )}
-                    </td>
+        <div className="space-y-3">
+          {/* Compact Studying-stage deadline color key */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-600">
+            <span className="font-medium text-slate-700">Studying deadline alerts:</span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-red-600" />
+              ≤1d Critical
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-amber-500" />
+              2–3d Urgent
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-yellow-500" />
+              4–7d Soon
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              8+d Open
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Lock className="h-3 w-3 text-red-600" />
+              Expired (locked)
+            </span>
+          </div>
 
-                    <td className="px-4 py-3.5 font-mono text-xs font-tabular text-slate-700 whitespace-nowrap">
-                      <p className="font-medium text-slate-900">{job.grade || '—'}</p>
-                      <p className="mt-0.5 text-slate-500">{job.salary || '—'}</p>
-                    </td>
+          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+            <table className="w-full min-w-[960px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                  <th className="px-4 py-3">Post &amp; Organization</th>
+                  <th className="px-4 py-3">Grade / Salary</th>
+                  <th className="px-4 py-3">Window</th>
+                  <th className="px-4 py-3">Status &amp; Payment</th>
+                  <th className="px-4 py-3">Admit Credentials</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {filtered.map((job) => {
+                  const effectiveStatus = getEffectiveStatus(job);
+                  const lockedExpired = isLockedExpired(job);
+                  const isStudying = effectiveStatus === 'Studying';
+                  const studyingStyle = isStudying
+                    ? getStudyingUrgencyStyle(job.endDate)
+                    : null;
+                  const deadline = getDeadlineInfo(job.endDate);
+                  const payWin = getPaymentWindowInfo(job);
+                  const revealed = Boolean(revealedIds[job.id]);
+                  const safeApplyUrl = isSafeHttpUrl(job.applyUrl) ? job.applyUrl : null;
 
-                    <td className="px-4 py-3.5 font-mono text-xs font-tabular whitespace-nowrap">
-                      <p className="text-slate-600">
-                        {job.startDate || '—'} → {job.endDate || '—'}
-                      </p>
-                      {deadline && (
+                  const rowBgClass = lockedExpired
+                    ? 'bg-red-50/40 text-slate-600'
+                    : studyingStyle
+                      ? studyingStyle.rowClass
+                      : 'hover:bg-slate-50/70';
+
+                  return (
+                    <tr
+                      key={`${job.id}-${job.rowNumber}`}
+                      className={`align-top transition-colors ${rowBgClass}`}
+                    >
+                      <td className="px-4 py-3.5 max-w-[260px]">
                         <p
-                          className={`mt-0.5 text-[11px] font-medium ${
-                            deadline.expired
-                              ? 'text-red-700'
-                              : deadline.urgent
-                                ? 'text-amber-700'
-                                : 'text-slate-500'
+                          className={`font-medium ${
+                            lockedExpired ? 'text-slate-600' : 'text-slate-900'
                           }`}
                         >
-                          {deadline.label}
+                          {job.postName || 'Untitled post'}
                         </p>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3.5 text-xs whitespace-nowrap">
-                      <p className={`font-semibold ${statusTextColor(job.status)}`}>
-                        {job.status}
-                      </p>
-                      <p className="mt-0.5 text-slate-500">
-                        Payment: {job.paymentStatus}
-                        {job.paymentRef ? ` · ${job.paymentRef}` : ''}
-                      </p>
-                      {payWin && (
-                        <p
-                          className={`mt-1 inline-flex items-center gap-1 font-mono text-[11px] font-semibold font-tabular ${
-                            payWin.critical ? 'text-red-700' : 'text-amber-700'
-                          }`}
-                        >
-                          <Clock className="h-3 w-3" />
-                          {payWin.label}
+                        <p className="mt-0.5 text-xs text-slate-600">
+                          {job.organization || 'Organization not set'}
                         </p>
-                      )}
-                    </td>
+                        {(job.qualifications || job.applicationFee) && (
+                          <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500">
+                            {job.qualifications}
+                            {job.qualifications && job.applicationFee ? ' · ' : ''}
+                            {job.applicationFee ? `Fee: ${job.applicationFee}` : ''}
+                          </p>
+                        )}
+                      </td>
 
-                    <td className="px-4 py-3.5 text-xs whitespace-nowrap">
-                      {job.userId || job.password ? (
-                        <div className="space-y-1 font-mono text-[11px]">
-                          <div className="flex items-center gap-1.5 text-slate-800">
-                            <span className="text-slate-400">ID:</span>
-                            <span>{job.userId || '—'}</span>
-                            {job.userId && (
-                              <button
-                                type="button"
-                                onClick={() => copyValue(`${job.id}-uid`, job.userId)}
-                                className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                                title="Copy User ID"
-                              >
-                                {copiedKey === `${job.id}-uid` ? (
-                                  <Check className="h-3 w-3 text-green-700" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                              </button>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5 text-slate-800">
-                            <span className="text-slate-400">Key:</span>
-                            <span>
-                              {job.password
-                                ? revealed
-                                  ? job.password
-                                  : '••••••••'
-                                : '—'}
-                            </span>
-                            {job.password && (
-                              <>
+                      <td className="px-4 py-3.5 font-mono text-xs font-tabular text-slate-700 whitespace-nowrap">
+                        <p className="font-medium text-slate-900">{job.grade || '—'}</p>
+                        <p className="mt-0.5 text-slate-500">{job.salary || '—'}</p>
+                      </td>
+
+                      <td className="px-4 py-3.5 font-mono text-xs font-tabular whitespace-nowrap">
+                        <p className="text-slate-600">
+                          {job.startDate || '—'} → {job.endDate || '—'}
+                        </p>
+                        {studyingStyle ? (
+                          <p
+                            className={`mt-1 inline-flex items-center gap-1.5 text-[11px] ${studyingStyle.textClass}`}
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full shrink-0 ${studyingStyle.dotClass}`}
+                            />
+                            {studyingStyle.label}
+                          </p>
+                        ) : (
+                          deadline && (
+                            <p
+                              className={`mt-0.5 text-[11px] font-medium ${
+                                deadline.expired
+                                  ? 'text-red-700'
+                                  : deadline.urgent
+                                    ? 'text-amber-700'
+                                    : 'text-slate-500'
+                              }`}
+                            >
+                              {deadline.label}
+                            </p>
+                          )
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3.5 text-xs whitespace-nowrap">
+                        <p className={`font-semibold ${statusTextColor(effectiveStatus)}`}>
+                          {effectiveStatus}
+                        </p>
+                        {lockedExpired ? (
+                          <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-red-700/90">
+                            <Lock className="h-3 w-3" />
+                            Deadline passed · Locked
+                          </p>
+                        ) : isStudying ? (
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            Not applied yet
+                          </p>
+                        ) : (
+                          <p className="mt-0.5 text-slate-500">
+                            Payment: {job.paymentStatus}
+                            {job.paymentRef ? ` · ${job.paymentRef}` : ''}
+                          </p>
+                        )}
+                        {payWin && (
+                          <p
+                            className={`mt-1 inline-flex items-center gap-1 font-mono text-[11px] font-semibold font-tabular ${
+                              payWin.critical ? 'text-red-700' : 'text-amber-700'
+                            }`}
+                          >
+                            <Clock className="h-3 w-3" />
+                            {payWin.label}
+                          </p>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3.5 text-xs whitespace-nowrap">
+                        {lockedExpired ? (
+                          <span className="text-[11px] text-slate-400">
+                            Unavailable (expired)
+                          </span>
+                        ) : isStudying ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(job)}
+                            className="text-xs font-medium text-teal-700 hover:text-teal-900 hover:underline"
+                          >
+                            Mark as applied
+                          </button>
+                        ) : job.userId || job.password ? (
+                          <div className="space-y-1 font-mono text-[11px]">
+                            <div className="flex items-center gap-1.5 text-slate-800">
+                              <span className="text-slate-400">ID:</span>
+                              <span>{job.userId || '—'}</span>
+                              {job.userId && (
                                 <button
                                   type="button"
-                                  onClick={() => toggleReveal(job.id)}
+                                  onClick={() => copyValue(`${job.id}-uid`, job.userId)}
                                   className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                                  title={revealed ? 'Hide password' : 'Show password'}
+                                  title="Copy User ID"
                                 >
-                                  {revealed ? (
-                                    <EyeOff className="h-3 w-3" />
-                                  ) : (
-                                    <Eye className="h-3 w-3" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => copyValue(`${job.id}-pw`, job.password)}
-                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                                  title="Copy password"
-                                >
-                                  {copiedKey === `${job.id}-pw` ? (
+                                  {copiedKey === `${job.id}-uid` ? (
                                     <Check className="h-3 w-3 text-green-700" />
                                   ) : (
                                     <Copy className="h-3 w-3" />
                                   )}
                                 </button>
-                              </>
-                            )}
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-slate-800">
+                              <span className="text-slate-400">Key:</span>
+                              <span>
+                                {job.password
+                                  ? revealed
+                                    ? job.password
+                                    : '••••••••'
+                                  : '—'}
+                              </span>
+                              {job.password && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleReveal(job.id)}
+                                    className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                                    title={revealed ? 'Hide password' : 'Show password'}
+                                  >
+                                    {revealed ? (
+                                      <EyeOff className="h-3 w-3" />
+                                    ) : (
+                                      <Eye className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyValue(`${job.id}-pw`, job.password)}
+                                    className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                                    title="Copy password"
+                                  >
+                                    {copiedKey === `${job.id}-pw` ? (
+                                      <Check className="h-3 w-3 text-green-700" />
+                                    ) : (
+                                      <Copy className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setEditingJob(job)}
-                          className="text-xs font-medium text-teal-700 hover:text-teal-900 hover:underline"
-                        >
-                          Add post-payment key
-                        </button>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setEditingJob(job)}
-                          className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-teal-800"
-                          title="Update status, payment, User ID & password"
-                        >
-                          <KeyRound className="h-3.5 w-3.5" />
-                          Update
-                        </button>
-                        {safeApplyUrl && (
-                          <a
-                            href={safeApplyUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
-                            title="Open application portal"
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(job)}
+                            className="text-xs font-medium text-teal-700 hover:text-teal-900 hover:underline"
                           >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
+                            Add post-payment key
+                          </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => onRequestDelete(job)}
-                          className="rounded p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-700"
-                          title="Delete row from Google Sheet"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      </td>
+
+                      <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {lockedExpired ? (
+                            <button
+                              type="button"
+                              disabled
+                              className="inline-flex cursor-not-allowed items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-400"
+                              title="Application expired before applying — status and payment updates are locked"
+                            >
+                              <Lock className="h-3.5 w-3.5" />
+                              Locked
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(job)}
+                              className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-white/80 hover:text-teal-800"
+                              title={
+                                isStudying
+                                  ? 'Update status once you apply'
+                                  : 'Update status, payment, User ID & password'
+                              }
+                            >
+                              <KeyRound className="h-3.5 w-3.5" />
+                              Update
+                            </button>
+                          )}
+                          {safeApplyUrl && (
+                            <a
+                              href={safeApplyUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="rounded p-1.5 text-slate-500 transition-colors hover:bg-white/80 hover:text-slate-900"
+                              title="Open application portal"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onRequestDelete(job)}
+                            className="rounded p-1.5 text-slate-400 transition-colors hover:bg-red-100/70 hover:text-red-700"
+                            title="Delete row from Google Sheet"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -557,18 +698,13 @@ export function ApplicationsLedger({
             </div>
 
             <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="block">
+              <label className="block sm:col-span-2">
                 <span className="mb-1 block text-xs font-medium text-slate-700">
                   Application Status
                 </span>
                 <select
                   value={editingJob.status}
-                  onChange={(e) =>
-                    setEditingJob({
-                      ...editingJob,
-                      status: e.target.value as ApplicationStatus,
-                    })
-                  }
+                  onChange={(e) => handleStatusChange(e.target.value as ApplicationStatus)}
                   className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                 >
                   {APPLICATION_STATUSES.map((s) => (
@@ -579,87 +715,111 @@ export function ApplicationsLedger({
                 </select>
               </label>
 
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
-                  Payment Status
-                </span>
-                <select
-                  value={editingJob.paymentStatus}
-                  onChange={(e) =>
-                    setEditingJob({
-                      ...editingJob,
-                      paymentStatus: e.target.value as PaymentStatus,
-                    })
-                  }
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                >
-                  {PAYMENT_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {editingJob.status === 'Studying' ? (
+                <div className="sm:col-span-2 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs leading-relaxed text-slate-600">
+                  Payment status (Paid / Unpaid), 72-hour timer, User ID, and
+                  admit-card password stay hidden while in the{' '}
+                  <strong className="text-slate-800">Studying</strong> stage.
+                  Change the status above to{' '}
+                  <strong className="text-slate-800">
+                    Applied - Payment Pending
+                  </strong>{' '}
+                  or <strong className="text-slate-800">Paid &amp; Confirmed</strong>{' '}
+                  once you apply.
+                </div>
+              ) : editingJob.status === 'Expired' ? (
+                <div className="sm:col-span-2 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-3 text-xs leading-relaxed text-red-800">
+                  <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Marked as <strong>Expired</strong> — payment updates and
+                    admit-card credentials are disabled for expired applications.
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Payment Status
+                    </span>
+                    <select
+                      value={editingJob.paymentStatus}
+                      onChange={(e) =>
+                        setEditingJob({
+                          ...editingJob,
+                          paymentStatus: e.target.value as PaymentStatus,
+                        })
+                      }
+                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    >
+                      {PAYMENT_STATUSES.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-              <label className="block sm:col-span-2">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
-                  Applied Timestamp (starts 72h payment alert timer)
-                </span>
-                <input
-                  type="text"
-                  value={editingJob.appliedAt}
-                  onChange={(e) =>
-                    setEditingJob({ ...editingJob, appliedAt: e.target.value })
-                  }
-                  placeholder="Leave blank to stamp current time when marking Applied"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                />
-              </label>
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Applied Timestamp (starts 72h payment alert timer)
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.appliedAt}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, appliedAt: e.target.value })
+                      }
+                      placeholder="Leave blank to stamp current time when marking Applied"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
 
-              <label className="block sm:col-span-2">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
-                  Payment Reference / Transaction ID
-                </span>
-                <input
-                  type="text"
-                  value={editingJob.paymentRef}
-                  onChange={(e) =>
-                    setEditingJob({ ...editingJob, paymentRef: e.target.value })
-                  }
-                  placeholder="e.g., TxID or Teletalk SMS confirmation"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                />
-              </label>
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Payment Reference / Transaction ID
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.paymentRef}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, paymentRef: e.target.value })
+                      }
+                      placeholder="e.g., TxID or Teletalk SMS confirmation"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
 
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
-                  User ID (for admit card)
-                </span>
-                <input
-                  type="text"
-                  value={editingJob.userId}
-                  onChange={(e) =>
-                    setEditingJob({ ...editingJob, userId: e.target.value })
-                  }
-                  placeholder="Applicant User ID"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                />
-              </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      User ID (for admit card)
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.userId}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, userId: e.target.value })
+                      }
+                      placeholder="Applicant User ID"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
 
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
-                  Password / Key (for admit card)
-                </span>
-                <input
-                  type="text"
-                  value={editingJob.password}
-                  onChange={(e) =>
-                    setEditingJob({ ...editingJob, password: e.target.value })
-                  }
-                  placeholder="Portal password or key"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                />
-              </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Password / Key (for admit card)
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.password}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, password: e.target.value })
+                      }
+                      placeholder="Portal password or key"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+                </>
+              )}
 
               <label className="block sm:col-span-2">
                 <span className="mb-1 block text-xs font-medium text-slate-700">
