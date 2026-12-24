@@ -33,6 +33,7 @@ import {
 import {
   extractDriveFileId,
   mergeDriveNotes,
+  parseDriveLinksFromNotes,
   sanitizeDriveFolderName,
   trashDriveFile,
   uploadJobDocumentToDrive,
@@ -719,6 +720,7 @@ export default function App() {
         paymentStatus: submission.nextPaymentStatus,
         userId: submission.userId || submission.job.userId,
         password: nextPassword,
+        appliedAt: submission.appliedAt || submission.job.appliedAt,
       },
       jobs,
       { previous: submission.job, extractedDoc: submission.extracted }
@@ -728,7 +730,14 @@ export default function App() {
       return;
     }
 
-    const folderName = sanitizeDriveFolderName(submission.job.postName);
+    const folderTitle = [submission.job.organization, submission.job.postName]
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join(' - ');
+    const existingFolderUrl = parseDriveLinksFromNotes(submission.job.notes).find(
+      (l) => l.kind === 'folder'
+    )?.url;
+    const folderName = sanitizeDriveFolderName(folderTitle);
     const noteLabel =
       submission.documentType === 'admit_card'
         ? 'Admit Card'
@@ -759,7 +768,9 @@ export default function App() {
       title: submission.replaceExistingUrl
         ? `Replace existing ${noteLabel} in Drive?`
         : 'Save PDF to Google Drive & update status?',
-      description: `Upload "${submission.desiredFileName}" into "JobVault Documents / ${folderName}" in your Google Drive, and update "${submission.job.postName}" to "${submission.nextStatus}" (Payment: ${submission.nextPaymentStatus}${
+      description: `Upload "${submission.desiredFileName}" into ${
+        existingFolderUrl ? "this job's existing Drive folder" : `"JobVault Documents / ${folderName}"`
+      } in your Google Drive, and update "${submission.job.postName}" to "${submission.nextStatus}" (Payment: ${submission.nextPaymentStatus}${
         details.length ? ` · ${details.join(' · ')}` : ''
       }) inside "${sheetMeta.title}".`,
       warnings: uploadCheck.warnings,
@@ -768,9 +779,10 @@ export default function App() {
       action: async () => {
         const uploaded = await uploadJobDocumentToDrive(
           token,
-          submission.job.postName,
+          folderTitle,
           submission.file,
-          submission.desiredFileName
+          submission.desiredFileName,
+          existingFolderUrl
         );
 
         let replacedOld = false;
@@ -814,7 +826,7 @@ export default function App() {
             submission.password !== undefined && submission.password.trim()
               ? submission.password.trim()
               : submission.job.password,
-          appliedAt: submission.appliedAt || submission.job.appliedAt || new Date().toISOString(),
+          appliedAt: submission.appliedAt || submission.job.appliedAt,
           notes: mergeDriveNotes(submission.job.notes, noteUpdates),
           updatedAt: new Date().toISOString(),
         };
@@ -847,7 +859,12 @@ export default function App() {
     });
   };
 
-  const urgentCount = useMemo(() => collectUrgentAlerts(jobs).length, [jobs]);
+  const [urgentTick, setUrgentTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setUrgentTick((n) => n + 1), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+  const urgentCount = useMemo(() => collectUrgentAlerts(jobs).length, [jobs, urgentTick]);
 
   const handleNavigate = (tab: WorkspaceTab, nextFilter?: LedgerFilterKey) => {
     if (tab === 'ledger' && nextFilter) {
@@ -858,8 +875,12 @@ export default function App() {
 
   if (isCheckingAuth) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50">
-        <p className="text-sm text-slate-500">Checking Google session...</p>
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4">
+        <span className="relative flex h-14 w-14 items-center justify-center">
+          <span className="absolute inset-0 animate-spin rounded-2xl border-4 border-teal-200 border-t-teal-600" />
+          <span className="h-6 w-6 rounded-lg bg-gradient-to-br from-teal-500 to-indigo-500" />
+        </span>
+        <p className="text-sm font-medium text-slate-600">Checking Google session...</p>
       </div>
     );
   }
@@ -875,7 +896,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
+    <div className="flex min-h-screen flex-col text-slate-900">
       <AppHeader
         activeTab={activeTab}
         onSelectTab={(tab) => handleNavigate(tab)}
@@ -939,6 +960,7 @@ export default function App() {
       )}
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-7 sm:px-6 sm:py-8">
+        <div key={sheetMeta ? activeTab : 'connect'} className={activeTab === 'extract' && sheetMeta ? '' : 'jv-screen'}>
         {!sheetMeta ? (
           <SheetConnector
             spreadsheets={spreadsheets}
@@ -981,10 +1003,11 @@ export default function App() {
         ) : (
           <ExtensionStudioView sheetMeta={sheetMeta} profile={profile} />
         )}
+        </div>
 
         {/* Kept mounted (only hidden) so a running extraction, its progress and the PDF preview survive tab switches */}
         {sheetMeta && token && (
-          <div className={activeTab === 'extract' ? '' : 'hidden'}>
+          <div className={activeTab === 'extract' ? 'jv-screen' : 'hidden'}>
             <ExtractCircularView
               token={token}
               saving={mutating}

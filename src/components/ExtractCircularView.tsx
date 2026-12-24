@@ -752,10 +752,7 @@ export function ExtractCircularView({
       password: lockPayment ? '' : draft.password.trim(),
       notes: draft.notes.trim(),
       updatedAt: nowIso,
-      appliedAt:
-        effectiveStatus === 'Paid & Confirmed'
-          ? nowIso
-          : '',
+      appliedAt: '',
     };
   };
 
@@ -903,15 +900,20 @@ export function ExtractCircularView({
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold tracking-tight text-slate-900">
-            Extract circular details
-          </h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Upload a circular PDF/image or paste a link — preview the original
-            side by side so you can cross-check dates, salary, and details
-            before saving.
-          </p>
+        <div className="flex items-center gap-3">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-600 to-indigo-500 text-white shadow-lg shadow-teal-600/30">
+            <FileUp className="h-5 w-5" />
+          </span>
+          <div>
+            <h2 className="text-xl font-bold tracking-tight text-slate-900">
+              Extract circular details
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Upload a circular PDF/image or paste a link — preview the original
+              side by side so you can cross-check dates, salary, and details
+              before saving.
+            </p>
+          </div>
         </div>
 
         {hasPreviewPane && (
@@ -936,7 +938,7 @@ export function ExtractCircularView({
       </div>
 
       {/* Top: Source input bar */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 border-t-4 border-t-teal-500 bg-white p-5 shadow-lg shadow-slate-900/5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
           <div className="lg:w-[300px] shrink-0">
             <div
@@ -957,8 +959,8 @@ export function ExtractCircularView({
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   mode === 'upload'
-                    ? 'bg-white text-teal-800 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-teal-600 to-teal-500 text-white shadow-md shadow-teal-600/25'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
                 }`}
               >
                 <FileUp className="h-3.5 w-3.5" />
@@ -977,8 +979,8 @@ export function ExtractCircularView({
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   mode === 'url'
-                    ? 'bg-white text-teal-800 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-teal-600 to-teal-500 text-white shadow-md shadow-teal-600/25'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
                 }`}
               >
                 <Link2 className="h-3.5 w-3.5" />
@@ -994,8 +996,8 @@ export function ExtractCircularView({
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   mode === 'text'
-                    ? 'bg-white text-teal-800 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-teal-600 to-teal-500 text-white shadow-md shadow-teal-600/25'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
                 }`}
               >
                 <FileText className="h-3.5 w-3.5" />
@@ -1057,7 +1059,7 @@ export function ExtractCircularView({
                       onSessionChange((prev) => ({ ...prev, pdfUrl: e.target.value }));
                     }}
                     placeholder="https://example.gov.bd/circular-2026.pdf"
-                    className="w-full flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    className="w-full flex-1 rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                   />
                   <button
                     type="button"
@@ -1084,7 +1086,7 @@ export function ExtractCircularView({
                   onSessionChange((prev) => ({ ...prev, rawText: e.target.value }))
                 }
                 placeholder="Paste job circular text including post name, grade, salary scale, start/end dates, fee, and required qualifications..."
-                className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             )}
 
@@ -1192,8 +1194,11 @@ export function ExtractCircularView({
           <div className="mt-5 border-t border-slate-200 pt-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <p className="text-xs font-semibold text-slate-900">
-                  {posts.length} positions found in this circular
+                <p className="inline-flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <span className="rounded-full bg-gradient-to-r from-teal-600 to-indigo-500 px-2.5 py-0.5 text-xs font-bold text-white shadow-sm">
+                    {posts.length}
+                  </span>
+                  positions found in this circular
                 </p>
                 <p className="mt-0.5 text-[11px] text-slate-500">
                   Check multiple positions to save together, or click a position title to review and edit it below.
@@ -1205,7 +1210,7 @@ export function ExtractCircularView({
                   <button
                     type="button"
                     onClick={selectAllPosts}
-                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700 shadow-sm transition-all hover:-translate-y-0.5 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800 whitespace-nowrap"
                   >
                     Select all
                   </button>
@@ -1234,7 +1239,7 @@ export function ExtractCircularView({
                     type="button"
                     disabled={saving}
                     onClick={handleSaveSelectedBatch}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-teal-600 to-teal-500 px-4 py-2 text-xs font-bold text-white shadow-lg shadow-teal-600/30 transition-all hover:-translate-y-0.5 hover:shadow-xl hover:shadow-teal-600/40 disabled:opacity-60 whitespace-nowrap"
                   >
                     <Check className="h-3.5 w-3.5" />
                     {saving
@@ -1254,14 +1259,14 @@ export function ExtractCircularView({
                 return (
                   <div
                     key={`${post.postName}-${idx}`}
-                    className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors ${
+                    className={`group flex items-start gap-3 rounded-xl border-2 border-l-4 px-3.5 py-3 transition-all duration-200 hover:-translate-y-0.5 ${
                       isActive
-                        ? 'border-teal-600 bg-teal-50/70'
+                        ? 'border-teal-500 border-l-indigo-500 bg-gradient-to-br from-teal-50 to-indigo-50/70 shadow-lg shadow-teal-600/15'
                         : isChecked
-                          ? 'border-teal-400 bg-teal-50/35'
+                          ? 'border-teal-300 border-l-teal-500 bg-teal-50/60 shadow-md shadow-teal-600/10'
                           : isSaved
-                            ? 'border-emerald-200 bg-emerald-50/30'
-                            : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                            ? 'border-emerald-200 border-l-emerald-500 bg-gradient-to-br from-emerald-50/70 to-white hover:shadow-md'
+                            : 'border-slate-200 border-l-slate-300 bg-white hover:border-teal-300 hover:border-l-teal-500 hover:shadow-lg hover:shadow-slate-900/10'
                     }`}
                   >
                     <button
@@ -1273,10 +1278,10 @@ export function ExtractCircularView({
                         e.stopPropagation();
                         toggleCheckPost(idx);
                       }}
-                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition-all ${
                         isChecked
-                          ? 'border-teal-700 bg-teal-700 text-white'
-                          : 'border-slate-300 bg-white hover:border-teal-600'
+                          ? 'border-teal-600 bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-md shadow-teal-600/30'
+                          : 'border-slate-300 bg-white hover:border-teal-500 hover:bg-teal-50'
                       }`}
                     >
                       {isChecked && <Check className="h-3 w-3 stroke-[3]" />}
@@ -1290,19 +1295,19 @@ export function ExtractCircularView({
                       <div className="flex items-start justify-between gap-2">
                         <p className="truncate text-xs font-semibold text-slate-900">
                           {post.serialNo ? (
-                            <span className="mr-1.5 font-mono text-[11px] font-medium text-slate-400 font-tabular">
+                            <span className="mr-1.5 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-500 font-tabular transition-colors group-hover:bg-teal-100 group-hover:text-teal-800">
                               #{post.serialNo}
                             </span>
                           ) : null}
                           {post.postName}
                         </p>
                         {isSaved ? (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-emerald-200 bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
                             <Check className="h-2.5 w-2.5" />
                             Saved
                           </span>
                         ) : isActive ? (
-                          <span className="shrink-0 text-[10px] font-medium text-teal-800">
+                          <span className="shrink-0 rounded-full bg-gradient-to-r from-teal-600 to-indigo-500 px-2 py-0.5 text-[10px] font-bold text-white shadow-sm">
                             Editing
                           </span>
                         ) : null}
@@ -1332,13 +1337,17 @@ export function ExtractCircularView({
         {/* Review & Save Form */}
         <form
           onSubmit={handleSaveSubmit}
-          className={`rounded-xl border border-slate-200 bg-white p-5 sm:p-6 ${
+          className={`rounded-2xl border border-slate-200 border-t-4 border-t-indigo-500 bg-white p-5 shadow-lg shadow-slate-900/5 sm:p-6 ${
             hasPreviewPane && showPreview ? 'xl:col-span-6' : 'xl:col-span-12'
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-            <div>
-              <h3 className="text-base font-semibold text-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4">
+            <div className="flex items-center gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-teal-500 text-white shadow-lg shadow-indigo-500/25">
+                <Check className="h-4 w-4" />
+              </span>
+              <div>
+              <h3 className="text-base font-bold text-slate-900">
                 Review before saving to Google Sheet
               </h3>
               <p className="text-xs text-slate-500">
@@ -1350,9 +1359,10 @@ export function ExtractCircularView({
                       ? 'Double-check Start Date & End Date against the PDF preview before saving.'
                       : 'Extract a circular above or enter details manually.'}
               </p>
+              </div>
             </div>
             {posts.length > 1 && selectedPostIdx >= 0 && posts[selectedPostIdx] && (
-              <span className="rounded-md border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-medium text-teal-800 whitespace-nowrap">
+              <span className="rounded-full bg-gradient-to-r from-teal-600 to-indigo-500 px-3 py-1 text-[11px] font-bold text-white shadow-sm whitespace-nowrap">
                 Selected: {selectedPostIdx + 1} / {posts.length}
               </span>
             )}
@@ -1367,7 +1377,7 @@ export function ExtractCircularView({
 
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="block sm:col-span-2">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Organization / Ministry / Company
               </span>
               <input
@@ -1375,12 +1385,12 @@ export function ExtractCircularView({
                 value={draft.organization}
                 onChange={(e) => updateDraft({ ...draft, organization: e.target.value })}
                 placeholder="e.g., Bangladesh Bank / Directorate of Secondary Education"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
 
             <label className="block sm:col-span-2">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Job Post Name *
               </span>
               <input
@@ -1389,13 +1399,13 @@ export function ExtractCircularView({
                 value={draft.postName}
                 onChange={(e) => updateDraft({ ...draft, postName: e.target.value })}
                 placeholder="e.g., Assistant Programmer"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
 
             {/* Start Date & Time with datetime-local picker & verification warning */}
             <div className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Application Start (Date &amp; Time · BST)
               </span>
               <div className="relative flex items-center">
@@ -1404,10 +1414,10 @@ export function ExtractCircularView({
                   value={draft.startDate}
                   onChange={(e) => updateDraft({ ...draft, startDate: e.target.value })}
                   placeholder="YYYY-MM-DD HH:mm"
-                  className={`w-full rounded-md border px-3 py-2 pr-9 font-mono text-xs text-slate-900 font-tabular focus:outline-none focus:ring-2 ${
+                  className={`w-full rounded-xl border-2 px-3 py-2 pr-9 font-mono text-xs text-slate-900 font-tabular focus:outline-none focus:ring-2 ${
                     startDateNeedsCheck
                       ? 'border-amber-400 bg-amber-50/40 focus:border-amber-600 focus:ring-amber-500/20'
-                      : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
+                      : 'border-slate-200 focus:border-teal-500 focus:ring-teal-500/20'
                   }`}
                 />
                 <input
@@ -1453,7 +1463,7 @@ export function ExtractCircularView({
 
             {/* End Date & Time with datetime-local picker, expired red alert & verification warning */}
             <div className="block">
-              <span className="mb-1 flex flex-wrap items-center justify-between gap-1 text-xs font-medium text-slate-700">
+              <span className="mb-1.5 flex flex-wrap items-center justify-between gap-1 text-xs font-semibold text-slate-700">
                 <span>Application Deadline (Date &amp; Time · BST)</span>
                 {deadlineCheck.expired && (
                   <span className="rounded bg-red-700 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
@@ -1487,12 +1497,12 @@ export function ExtractCircularView({
                     });
                   }}
                   placeholder="YYYY-MM-DD HH:mm"
-                  className={`w-full rounded-md border px-3 py-2 pr-9 font-mono text-xs font-tabular focus:outline-none focus:ring-2 ${
+                  className={`w-full rounded-xl border-2 px-3 py-2 pr-9 font-mono text-xs font-tabular focus:outline-none focus:ring-2 ${
                     deadlineCheck.expired
                       ? 'border-red-500 bg-red-50/70 font-semibold text-red-950 focus:border-red-700 focus:ring-red-600/20'
                       : endDateNeedsCheck
                         ? 'border-amber-400 bg-amber-50/40 text-slate-900 focus:border-amber-600 focus:ring-amber-500/20'
-                        : 'border-slate-300 text-slate-900 focus:border-teal-700 focus:ring-teal-700/15'
+                        : 'border-slate-200 text-slate-900 focus:border-teal-500 focus:ring-teal-500/20'
                   }`}
                 />
                 <input
@@ -1560,7 +1570,7 @@ export function ExtractCircularView({
             </div>
 
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Grade
               </span>
               <input
@@ -1568,12 +1578,12 @@ export function ExtractCircularView({
                 value={draft.grade}
                 onChange={(e) => updateDraft({ ...draft, grade: e.target.value })}
                 placeholder="e.g., Grade-9"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
 
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Salary Scale / Pay
               </span>
               <input
@@ -1581,36 +1591,36 @@ export function ExtractCircularView({
                 value={draft.salary}
                 onChange={(e) => updateDraft({ ...draft, salary: e.target.value })}
                 placeholder="e.g., BDT 22,000 - 53,060"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 font-tabular focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 font-tabular focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
 
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Circular Ref / Memo No
               </span>
               <input
                 type="text"
                 value={draft.circularRef}
                 onChange={(e) => updateDraft({ ...draft, circularRef: e.target.value })}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
 
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Vacancies / Posts
               </span>
               <input
                 type="text"
                 value={draft.vacancies}
                 onChange={(e) => updateDraft({ ...draft, vacancies: e.target.value })}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 font-tabular focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 font-tabular focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
 
             <label className="block sm:col-span-2">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Required Qualifications
               </span>
               <textarea
@@ -1618,12 +1628,12 @@ export function ExtractCircularView({
                 value={draft.qualifications}
                 onChange={(e) => updateDraft({ ...draft, qualifications: e.target.value })}
                 placeholder="Degree, CGPA, skills, and experience requirements..."
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
 
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Application Fee &amp; Method
               </span>
               <input
@@ -1631,12 +1641,12 @@ export function ExtractCircularView({
                 value={draft.applicationFee}
                 onChange={(e) => updateDraft({ ...draft, applicationFee: e.target.value })}
                 placeholder="e.g., BDT 223 via Teletalk SMS"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
 
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Age Limit
               </span>
               <input
@@ -1644,12 +1654,12 @@ export function ExtractCircularView({
                 value={draft.ageLimit}
                 onChange={(e) => updateDraft({ ...draft, ageLimit: e.target.value })}
                 placeholder="e.g., 18-30 years"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
 
             <label className="block sm:col-span-2">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Online Apply / Portal URL
               </span>
               <input
@@ -1657,15 +1667,18 @@ export function ExtractCircularView({
                 value={draft.applyUrl}
                 onChange={(e) => updateDraft({ ...draft, applyUrl: e.target.value })}
                 placeholder="https://..."
-                className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
           </div>
 
-          <div className="mt-5 border-t border-slate-200 pt-4">
+          <div className="mt-6 rounded-xl border border-slate-200 bg-gradient-to-br from-slate-50 to-teal-50/40 p-4">
+            <p className="mb-3 text-[11px] font-bold uppercase tracking-wider text-teal-700">
+              Status &amp; credentials
+            </p>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <label className="block sm:col-span-2">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
+                <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                   Initial Application Status
                 </span>
                 <select
@@ -1686,7 +1699,7 @@ export function ExtractCircularView({
                               : prev.paymentStatus,
                     }));
                   }}
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                  className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 >
                   {APPLICATION_STATUSES.map((s) => {
                     const blockedStudying = s === 'Studying' && deadlineCheck.expired;
@@ -1718,7 +1731,7 @@ export function ExtractCircularView({
 
                   {draft.status !== 'Past Deadline - Needs Setup' && (
                     <label className="block sm:col-span-2">
-                      <span className="mb-1 block text-xs font-medium text-slate-700">
+                      <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                         Payment Status
                       </span>
                       <select
@@ -1729,7 +1742,7 @@ export function ExtractCircularView({
                             paymentStatus: e.target.value as PaymentStatus,
                           })
                         }
-                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                        className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                       >
                         {PAYMENT_STATUSES.map((s) => (
                           <option key={s} value={s}>
@@ -1741,7 +1754,7 @@ export function ExtractCircularView({
                   )}
 
                   <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       User ID (for admit card)
                     </span>
                     <input
@@ -1749,7 +1762,7 @@ export function ExtractCircularView({
                       value={draft.userId}
                       onChange={(e) => updateDraft({ ...draft, userId: e.target.value })}
                       placeholder="Optional — update after applying"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
 
@@ -1762,7 +1775,7 @@ export function ExtractCircularView({
                     const lockPwd = !paidDraft && !isNeedsSetup && !draft.password.trim();
                     return (
                       <label className="block">
-                        <span className="mb-1 block text-xs font-medium text-slate-700">
+                        <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                           {isNeedsSetup
                             ? 'Password / Key (marks Paid if set)'
                             : paidDraft
@@ -1782,12 +1795,12 @@ export function ExtractCircularView({
                                 ? 'Enter post-payment password'
                                 : 'Issued only after payment'
                           }
-                          className={`w-full rounded-md border px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 ${
+                          className={`w-full rounded-xl border-2 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 ${
                             lockPwd
                               ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400'
                               : missingPwd || earlyPwd
                                 ? 'border-red-400 bg-red-50/40 text-slate-900 focus:border-red-600 focus:ring-red-600/15'
-                                : 'border-slate-300 bg-white text-slate-900 focus:border-teal-700 focus:ring-teal-700/15'
+                                : 'border-slate-200 bg-white text-slate-900 focus:border-teal-500 focus:ring-teal-500/20'
                           }`}
                         />
                         {isNeedsSetup && normPwd && (
@@ -1822,8 +1835,9 @@ export function ExtractCircularView({
             <button
               type="submit"
               disabled={saving || !draft.postName.trim()}
-              className="rounded-lg bg-gradient-to-r from-teal-700 to-teal-600 px-5 py-2.5 text-sm font-medium text-white shadow-xs transition-all hover:from-teal-800 hover:to-teal-700 disabled:opacity-60 whitespace-nowrap"
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-teal-600 to-teal-500 px-6 py-3 text-sm font-bold text-white shadow-lg shadow-teal-600/30 transition-all hover:-translate-y-0.5 hover:shadow-xl hover:shadow-teal-600/40 disabled:opacity-60 whitespace-nowrap"
             >
+              <Check className="h-4 w-4" />
               {saving ? 'Saving...' : 'Save to Google Sheet'}
             </button>
           </div>
@@ -1832,8 +1846,8 @@ export function ExtractCircularView({
         {/* Side-by-Side PDF / Image Preview Pane */}
         {hasPreviewPane && showPreview && (
           <aside className="xl:col-span-6">
-            <div className="sticky top-20 overflow-hidden rounded-xl border border-slate-200 bg-white">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
+            <div className="sticky top-20 overflow-hidden rounded-2xl border border-slate-200 border-t-4 border-t-teal-500 bg-white shadow-lg shadow-slate-900/5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-gradient-to-r from-teal-50/70 to-indigo-50/50 px-4 py-2.5">
                 <div className="min-w-0">
                   <p className="truncate text-xs font-semibold text-slate-900">
                     Original circular preview

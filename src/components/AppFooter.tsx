@@ -22,10 +22,11 @@ export function AppFooter() {
     : '';
 
   return (
-    <footer className="mt-auto border-t border-slate-200 bg-white">
+    <footer className="mt-auto border-t border-white/60 bg-white/60 backdrop-blur">
       <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-6 py-4 text-xs text-slate-500 sm:flex-row">
         <p>
-          © {year} <span className="font-medium text-slate-700">JobVault</span>
+          © {year}{' '}
+          <span className="bg-gradient-to-r from-teal-700 to-indigo-600 bg-clip-text font-bold text-transparent">JobVault</span>
           <span className="mx-2 text-slate-300" aria-hidden="true">
             ·
           </span>

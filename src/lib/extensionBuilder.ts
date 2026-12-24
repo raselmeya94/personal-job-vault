@@ -1173,6 +1173,56 @@ input.input-err {
 .mt { margin-top: 11px; }
 .mt-sm { margin-top: 8px; }
 .hidden { display: none !important; }
+
+/* v1.9 look: matches the JobVault web app (teal + indigo gradients) */
+body { background: linear-gradient(180deg, #f0fdfa 0%, #f8fafc 140px, #eef2ff 100%) fixed; }
+.topbar {
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid rgba(15, 118, 110, 0.15);
+  box-shadow: 0 6px 18px -12px rgba(15, 118, 110, 0.5);
+}
+.topbar::before {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #14b8a6, #34d399, #6366f1);
+}
+.logo-mark {
+  width: 34px; height: 34px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #0d9488 0%, #6366f1 100%);
+  box-shadow: 0 8px 18px -8px rgba(13, 148, 136, 0.9);
+}
+.brand { font-size: 15px; font-weight: 800; background: linear-gradient(90deg, #0f766e, #4f46e5); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.icon-btn { border-radius: 9px; }
+.icon-btn:hover { background: #ccfbf1; color: #0f766e; transform: translateY(-1px); }
+.stats-strip { background: transparent; border-bottom: none; gap: 8px; padding: 10px 14px 0; }
+.stat-cell { background: #ffffff; border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 16px -12px rgba(15, 23, 42, 0.4); transition: transform 160ms ease, box-shadow 160ms ease; }
+.stat-cell + .stat-cell { border-left: 1px solid var(--border); }
+.stat-cell:hover { transform: translateY(-2px); box-shadow: 0 12px 22px -12px rgba(15, 118, 110, 0.5); }
+.stat-val { font-size: 18px; font-weight: 800; }
+.tabs { background: rgba(226, 232, 240, 0.8); border-radius: 12px; }
+.tab { border-radius: 9px; }
+.tab:hover { background: rgba(255, 255, 255, 0.7); }
+.tab.active { background: linear-gradient(135deg, #0d9488, #14b8a6); color: #ffffff; box-shadow: 0 6px 14px -6px rgba(13, 148, 136, 0.9); }
+.card { border-radius: 14px; box-shadow: 0 10px 24px -16px rgba(15, 23, 42, 0.45); transition: box-shadow 160ms ease; }
+.card:hover { box-shadow: 0 14px 28px -14px rgba(15, 118, 110, 0.45); }
+.card-title { font-weight: 800; }
+input[type="text"], input[type="url"], select, textarea { border-radius: 10px; padding: 9px 11px; }
+input:hover:not(:disabled), select:hover, textarea:hover { border-color: #5eead4; }
+.btn-primary { background: linear-gradient(135deg, #0d9488 0%, #0f766e 55%, #4f46e5 140%); border-radius: 10px; padding: 10px 15px; box-shadow: 0 10px 20px -10px rgba(13, 148, 136, 0.9); transition: transform 140ms ease, box-shadow 140ms ease, filter 140ms ease; }
+.btn-primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 14px 24px -10px rgba(13, 148, 136, 1); }
+.btn-soft, .btn-ghost { border-radius: 10px; }
+.gsi-btn { border-radius: 12px; height: 44px; box-shadow: 0 8px 18px -12px rgba(15, 23, 42, 0.5); }
+.gsi-btn:hover:not(:disabled) { transform: translateY(-1px); border-color: #5eead4; }
+.auth-gate { background: linear-gradient(160deg, #ffffff 0%, #f0fdfa 60%, #eef2ff 100%); }
+.gate-hero h1 { background: linear-gradient(90deg, #0f766e, #4f46e5); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.feature-ico { border-radius: 9px; background: linear-gradient(135deg, #ccfbf1, #e0e7ff); }
+.dropzone { border-radius: 12px; transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease; }
+.dropzone:hover { transform: translateY(-1px); }
+.post-item { border-radius: 10px; }
 `;
 }
 
@@ -2675,7 +2725,7 @@ function sanitizeDriveFolderName(title) {
     .replace(/[\\\\/:*?"<>|]/g, ' ')
     .replace(/\\s+/g, ' ')
     .trim()
-    .slice(0, 80);
+    .slice(0, 120);
   return cleaned || 'Job Application';
 }
 
@@ -3468,10 +3518,20 @@ async function findOrCreateDriveFolder(folderName, parentId) {
   };
 }
 
-async function uploadDocToDrive(jobTitle, file, desiredFileName) {
-  const rootFolder = await findOrCreateDriveFolder(ROOT_DRIVE_FOLDER, '');
-  const folderName = sanitizeDriveFolderName(jobTitle);
-  const jobFolder = await findOrCreateDriveFolder(folderName, rootFolder.id);
+async function uploadDocToDrive(jobTitle, file, desiredFileName, rowNotes) {
+  // Reuse the job's saved Drive folder; otherwise create "Organization - Post".
+  let jobFolder = null;
+  const savedFolder = String(rowNotes || '').match(/drive\\.google\\.com\\/drive\\/folders\\/([\\w-]+)/);
+  if (savedFolder) {
+    try {
+      const f = await apiFetch(DRIVE_API + '/' + savedFolder[1] + '?fields=' + encodeURIComponent('id,name,webViewLink,trashed'));
+      if (f?.id && !f.trashed) jobFolder = { id: f.id, name: f.name, url: f.webViewLink || 'https://drive.google.com/drive/folders/' + f.id };
+    } catch (_) {}
+  }
+  if (!jobFolder) {
+    const rootFolder = await findOrCreateDriveFolder(ROOT_DRIVE_FOLDER, '');
+    jobFolder = await findOrCreateDriveFolder(sanitizeDriveFolderName(jobTitle), rootFolder.id);
+  }
   const safeName = sanitizeDriveFileName(desiredFileName);
 
   const form = new FormData();
@@ -3510,8 +3570,10 @@ function updateDocPathPreview() {
   const idxVal = $('docJobSelect').value;
   const item = idxVal !== '' ? loadedJobs[Number(idxVal)] : null;
   const folder = item
-    ? sanitizeDriveFolderName(item.row[2] || 'Job Application')
-    : sanitizeDriveFolderName(extractedDocInfo?.postNameEnglish || extractedDocInfo?.postName || 'Select a job');
+    ? (/drive\\.google\\.com\\/drive\\/folders\\//.test(item.row[18] || '')
+        ? "this job's existing Drive folder"
+        : sanitizeDriveFolderName([item.row[1], item.row[2]].filter((s) => String(s || '').trim()).join(' - ') || 'Job Application'))
+    : 'Select a job';
   const fileName = selectedDocFile ? buildDocFileName(selectedDocType, $('docUserId').value, selectedDocFile) : 'document.pdf';
   $('docPathPreview').textContent = 'Drive: ' + ROOT_DRIVE_FOLDER + ' / ' + folder + ' / ' + fileName;
 }
@@ -4510,7 +4572,9 @@ async function init() {
       const matchedRow = bestIdx >= 0 ? loadedJobs[bestIdx].row : null;
       $('docUserId').value = ext.userId || (matchedRow?.[16] || '');
       $('docPassword').value = matchedRow?.[17] || '';
-      $('docAppliedAt').value = ext.appliedAt || (matchedRow?.[20] || new Date().toISOString());
+      $('docAppliedAt').value = ext.documentType === 'applicant_unpaid'
+        ? (ext.appliedAt || matchedRow?.[20] || '')
+        : (matchedRow?.[20] || ext.appliedAt || '');
 
       const stage = suggestDocStage(selectedDocType, matchedRow);
       $('docNextStatus').value = stage.status;
@@ -4540,7 +4604,7 @@ async function init() {
       selectedDocType = 'applicant_unpaid';
       renderDocTypeBadge(selectedDocType);
       $('docMatchHint').textContent = 'Manual pick';
-      $('docAppliedAt').value = new Date().toISOString();
+      $('docAppliedAt').value = '';
       docDuplicateAction = 'undecided';
       $('docOverrideCheck').checked = false;
       $('docDropSub').textContent = (file.size / 1024 / 1024).toFixed(2) + ' MB · Ready (manual match)';
@@ -4602,7 +4666,7 @@ async function init() {
     const userId = $('docUserId').value.trim();
     const docPassword = $('docPassword').value.trim();
     const docPwdNorm = normalizePasswordValue(docPassword);
-    const appliedAt = $('docAppliedAt').value.trim() || item.row[20] || new Date().toISOString();
+    const appliedAt = $('docAppliedAt').value.trim() || item.row[20] || '';
     const rawNextStatus = $('docNextStatus').value;
     const rawNextPayment = $('docNextPayment').value;
     const autoPromoteDocPaid = rawNextStatus === 'Past Deadline - Needs Setup' && Boolean(docPwdNorm);
@@ -4621,7 +4685,12 @@ async function init() {
     $('saveDocBtn').disabled = true;
     showFeedback('docFeedback', 'docMsg', replacingUrl ? 'Replacing PDF in Google Drive & updating Sheet...' : 'Uploading to Google Drive folder & updating your Sheet...');
     try {
-      const uploaded = await uploadDocToDrive(item.row[2] || 'Job Application', selectedDocFile, desiredName);
+      const uploaded = await uploadDocToDrive(
+        [item.row[1], item.row[2]].filter((s) => String(s || '').trim()).join(' - ') || 'Job Application',
+        selectedDocFile,
+        desiredName,
+        item.row[18]
+      );
       let trashedOld = false;
       if (replacingUrl) {
         const oldId = extractDriveFileId(replacingUrl);
@@ -4856,9 +4925,6 @@ async function init() {
       updatedRow[16] = rawUid;
       updatedRow[17] = rawPwd;
       updatedRow[19] = nowIso;
-      if (nextStatus === 'Paid & Confirmed' && !updatedRow[20]) {
-        updatedRow[20] = nowIso;
-      }
     }
 
     try {

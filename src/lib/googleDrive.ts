@@ -29,7 +29,7 @@ export function sanitizeDriveFolderName(title: string): string {
     .replace(/[/\\:*?"<>|]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 80);
+    .slice(0, 120);
   return cleaned || 'Job Application';
 }
 
@@ -124,11 +124,29 @@ export async function uploadJobDocumentToDrive(
   token: string,
   jobTitle: string,
   file: File,
-  desiredFileName: string
+  desiredFileName: string,
+  existingFolderUrl?: string
 ): Promise<DriveUploadResult> {
-  const rootFolder = await findOrCreateFolder(token, ROOT_FOLDER_NAME);
-  const safeJobFolderName = sanitizeDriveFolderName(jobTitle);
-  const jobFolder = await findOrCreateFolder(token, safeJobFolderName, rootFolder.id);
+  // Reuse the job's saved folder (keeps every PDF of one job together); otherwise "Organization - Post" is used.
+  const existingId = existingFolderUrl?.match(/\/folders\/([\w-]+)/)?.[1];
+  let jobFolder: { id: string; name: string; url: string } | null = null;
+  if (existingId) {
+    try {
+      const f = await driveJsonFetch(
+        `${DRIVE_API}/files/${encodeURIComponent(existingId)}?fields=${encodeURIComponent('id,name,webViewLink,trashed')}`,
+        token
+      );
+      if (f?.id && !f.trashed) {
+        jobFolder = { id: f.id, name: f.name, url: f.webViewLink || `https://drive.google.com/drive/folders/${f.id}` };
+      }
+    } catch (err) {
+      if (err instanceof WorkspaceApiError && err.status === 401) throw err;
+    }
+  }
+  if (!jobFolder) {
+    const rootFolder = await findOrCreateFolder(token, ROOT_FOLDER_NAME);
+    jobFolder = await findOrCreateFolder(token, sanitizeDriveFolderName(jobTitle), rootFolder.id);
+  }
   const safeFileName = sanitizeDriveFileName(desiredFileName);
 
   const metadata = {

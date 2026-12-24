@@ -10,7 +10,6 @@
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
     color: #0f172a;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -26,6 +25,137 @@
 
 .font-tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Global design layer (applies across every screen) ---------- */
+
+/* Soft ambient background behind the whole app */
+body {
+  background:
+    radial-gradient(1200px 600px at 0% -10%, rgba(20, 184, 166, 0.10), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgba(99, 102, 241, 0.08), transparent 55%),
+    #f6f8fb;
+  background-attachment: fixed;
+}
+
+::selection {
+  background: rgba(13, 148, 136, 0.2);
+}
+
+/* Cards & panels: depth + smooth hover */
+main :is(div, section, form, li).bg-white.border,
+main :is(div, section).bg-white.rounded-xl {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -16px rgba(15, 23, 42, 0.18);
+}
+main section.bg-white.rounded-xl {
+  transition: box-shadow 200ms ease, transform 200ms ease;
+}
+main section.bg-white.rounded-xl:hover {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 14px 32px -18px rgba(15, 23, 42, 0.28);
+}
+
+/* Page titles (Extract, Autofill, Extension, Sheet connect) */
+main :is(h1, h2).text-xl.font-bold,
+main h1.text-2xl.font-bold {
+  font-size: 1.65rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  background: linear-gradient(90deg, #0f172a 0%, #0f766e 55%, #4f46e5 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Form controls */
+input:not([type='checkbox']):not([type='radio']):not([type='file']),
+select,
+textarea {
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+:is(input:not([type='checkbox']):not([type='radio']), select, textarea):not(:disabled):not(:focus):not([class*='border-red']):hover {
+  border-color: #94a3b8;
+}
+
+/* Buttons: tactile press + primary gradient */
+button,
+a {
+  transition-property: color, background-color, border-color, box-shadow, transform, filter, opacity;
+  transition-duration: 150ms;
+}
+button:not(:disabled):active {
+  transform: translateY(1px) scale(0.985);
+}
+:is(button, a).bg-teal-700 {
+  background-image: linear-gradient(135deg, #0f766e 0%, #0d9488 100%);
+  box-shadow: 0 6px 16px -8px rgba(13, 148, 136, 0.7);
+}
+:is(button, a).bg-teal-700:not(:disabled):hover {
+  filter: brightness(1.06);
+  box-shadow: 0 10px 22px -10px rgba(13, 148, 136, 0.85);
+}
+
+/* Tables */
+main table tbody tr {
+  transition: background-color 150ms ease;
+}
+
+/* Modals: blurred backdrop + pop-in panel */
+.fixed.inset-0[role='dialog'] {
+  backdrop-filter: blur(6px);
+  animation: jv-fade 160ms ease-out;
+}
+.fixed.inset-0[role='dialog'] > * {
+  animation: jv-pop 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 30px 80px -20px rgba(15, 23, 42, 0.45);
+  border-radius: 1.1rem;
+}
+
+/* Softer, rounder cards everywhere */
+main :is(div, section, form).bg-white.border.rounded-lg {
+  border-radius: 0.9rem;
+}
+
+/* Screen transition when switching tabs */
+.jv-screen {
+  animation: jv-rise 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes wave {
+  0%, 60%, 100% { transform: rotate(0deg); }
+  10%, 30% { transform: rotate(14deg); }
+  20% { transform: rotate(-8deg); }
+  40% { transform: rotate(-4deg); }
+  50% { transform: rotate(10deg); }
+}
+
+@keyframes jv-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes jv-pop {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes jv-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Slim, modern scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
 }
 
 /* Official-style Sign in with Google button */

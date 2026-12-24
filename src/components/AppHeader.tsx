@@ -91,7 +91,8 @@ export function AppHeader({
   }, [menuOpen]);
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-white/60 bg-white/75 shadow-[0_1px_0_rgba(15,23,42,0.06),0_8px_24px_-18px_rgba(15,23,42,0.25)] backdrop-blur-xl">
+      <div className="h-0.5 w-full bg-gradient-to-r from-teal-500 via-emerald-400 to-indigo-500" />
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
         {/* Left: Brand mark + sheet context */}
         <button
@@ -99,12 +100,13 @@ export function AppHeader({
           onClick={() => onSelectTab('home')}
           className="group flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-700/40 rounded-lg pr-1"
         >
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-700 to-teal-600 text-white shadow-xs transition-transform duration-150 group-hover:scale-[1.03]">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-600 via-teal-500 to-indigo-500 text-white shadow-[0_8px_20px_-8px_rgba(13,148,136,0.8)] ring-1 ring-white/40 transition-transform duration-200 group-hover:rotate-[-4deg] group-hover:scale-105">
             <FileSpreadsheet className="h-[18px] w-[18px]" />
           </span>
           <span className="flex flex-col leading-tight">
-            <span className="font-display text-[17px] font-bold tracking-tight text-slate-900">
-              JobVault
+            <span className="font-display text-[18px] font-extrabold tracking-tight">
+              <span className="bg-gradient-to-r from-teal-700 to-indigo-600 bg-clip-text text-transparent">Job</span>
+              <span className="text-slate-900">Vault</span>
             </span>
             {sheetMeta ? (
               <span className="max-w-[140px] truncate text-[11px] font-medium text-slate-500 sm:max-w-[190px]">
@@ -122,7 +124,7 @@ export function AppHeader({
         {sheetMeta && (
           <nav
             aria-label="Primary"
-            className="hidden md:flex items-center gap-1 rounded-lg bg-slate-100/90 p-1"
+            className="hidden md:flex items-center gap-1 rounded-xl border border-slate-200/80 bg-slate-100/70 p-1 shadow-inner"
           >
             {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
               const isActive = activeTab === key;
@@ -132,10 +134,10 @@ export function AppHeader({
                   type="button"
                   onClick={() => onSelectTab(key)}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`relative inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium transition-all duration-150 whitespace-nowrap shrink-0 ${
+                  className={`relative inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[13px] font-semibold transition-all duration-200 whitespace-nowrap shrink-0 ${
                     isActive
-                      ? 'bg-white text-teal-800 shadow-xs'
-                      : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+                      ? 'bg-gradient-to-r from-teal-600 to-teal-500 text-white shadow-[0_6px_16px_-8px_rgba(13,148,136,0.9)]'
+                      : 'text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -143,9 +145,10 @@ export function AppHeader({
                   {key === 'ledger' && urgentCount > 0 && (
                     <span
                       title={`${urgentCount} urgent reminder${urgentCount === 1 ? '' : 's'}`}
-                      className="ml-0.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-semibold text-white font-tabular"
+                      className="relative ml-0.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-semibold text-white ring-2 ring-white font-tabular"
                     >
-                      {urgentCount > 9 ? '9+' : urgentCount}
+                      <span className="absolute inset-0 animate-ping rounded-full bg-red-500/50" />
+                      <span className="relative">{urgentCount > 9 ? '9+' : urgentCount}</span>
                     </span>
                   )}
                 </button>
@@ -187,7 +190,7 @@ export function AppHeader({
                   className="h-6 w-6 rounded-md object-cover"
                 />
               ) : (
-                <span className="flex h-6 w-6 items-center justify-center rounded-md bg-teal-50 text-[10px] font-bold text-teal-800">
+                <span className="flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-teal-500 to-indigo-500 text-[10px] font-bold text-white">
                   {getInitials(user)}
                 </span>
               )}
@@ -204,17 +207,34 @@ export function AppHeader({
             {menuOpen && (
               <div
                 role="menu"
-                className="absolute right-0 mt-2 w-64 origin-top-right overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg"
+                className="absolute right-0 mt-2.5 w-72 origin-top-right overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-2xl shadow-slate-900/15"
               >
-                <div className="border-b border-slate-100 bg-slate-50/70 px-4 py-3">
-                  <p className="truncate text-xs font-semibold text-slate-900">
-                    {user?.displayName || 'Connected account'}
-                  </p>
-                  <p className="mt-0.5 truncate text-[11px] text-slate-500">
-                    {user?.email || 'Signed in with Google'}
-                  </p>
+                <div className="relative overflow-hidden bg-gradient-to-br from-teal-700 via-teal-600 to-indigo-600 px-4 py-4 text-white">
+                  <div className="pointer-events-none absolute -right-8 -top-10 h-28 w-28 rounded-full bg-white/10 blur-xl" />
+                  <div className="relative flex items-center gap-3">
+                    {user?.photoURL ? (
+                      <img
+                        src={user.photoURL}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="h-11 w-11 shrink-0 rounded-xl object-cover ring-2 ring-white/60"
+                      />
+                    ) : (
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/20 text-sm font-bold ring-2 ring-white/40">
+                        {getInitials(user)}
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-bold">
+                        {user?.displayName || 'Connected account'}
+                      </p>
+                      <p className="truncate text-[11px] text-teal-50/90">
+                        {user?.email || 'Signed in with Google'}
+                      </p>
+                    </div>
+                  </div>
                   {sheetMeta && (
-                    <p className="mt-2 truncate font-mono text-[10.5px] text-teal-800">
+                    <p className="relative mt-3 truncate rounded-lg bg-white/15 px-2.5 py-1.5 font-mono text-[10.5px] ring-1 ring-white/20 backdrop-blur">
                       {sheetMeta.title} · {sheetMeta.applicationsTabName}
                     </p>
                   )}
@@ -228,7 +248,7 @@ export function AppHeader({
                       rel="noopener noreferrer"
                       role="menuitem"
                       onClick={() => setMenuOpen(false)}
-                      className="flex w-full items-center gap-2.5 px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-teal-800"
+                      className="flex w-full items-center gap-3 px-4 py-2.5 text-[13px] font-semibold text-slate-700 transition-colors hover:bg-teal-50/70 hover:text-teal-800 [&>svg]:box-content [&>svg]:rounded-lg [&>svg]:bg-slate-100 [&>svg]:p-1.5 hover:[&>svg]:bg-teal-100"
                     >
                       <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
                       Open in Google Sheets
@@ -240,7 +260,7 @@ export function AppHeader({
                         setMenuOpen(false);
                         onSyncSheet();
                       }}
-                      className="flex w-full items-center gap-2.5 px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-teal-800"
+                      className="flex w-full items-center gap-3 px-4 py-2.5 text-[13px] font-semibold text-slate-700 transition-colors hover:bg-teal-50/70 hover:text-teal-800 [&>svg]:box-content [&>svg]:rounded-lg [&>svg]:bg-slate-100 [&>svg]:p-1.5 hover:[&>svg]:bg-teal-100"
                     >
                       <RefreshCw className="h-3.5 w-3.5 text-slate-400" />
                       Sync sheet now
@@ -252,7 +272,7 @@ export function AppHeader({
                         setMenuOpen(false);
                         onSwitchSheet();
                       }}
-                      className="flex w-full items-center gap-2.5 px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-teal-800"
+                      className="flex w-full items-center gap-3 px-4 py-2.5 text-[13px] font-semibold text-slate-700 transition-colors hover:bg-teal-50/70 hover:text-teal-800 [&>svg]:box-content [&>svg]:rounded-lg [&>svg]:bg-slate-100 [&>svg]:p-1.5 hover:[&>svg]:bg-teal-100"
                     >
                       <Repeat2 className="h-3.5 w-3.5 text-slate-400" />
                       Switch spreadsheet
@@ -268,7 +288,7 @@ export function AppHeader({
                       setMenuOpen(false);
                       onSignOut();
                     }}
-                    className="flex w-full items-center gap-2.5 px-4 py-2 text-xs font-medium text-red-700 transition-colors hover:bg-red-50"
+                    className="flex w-full items-center gap-3 px-4 py-2.5 text-[13px] font-semibold text-red-700 transition-colors hover:bg-red-50 [&>svg]:box-content [&>svg]:rounded-lg [&>svg]:bg-red-50 [&>svg]:p-1.5"
                   >
                     <LogOut className="h-3.5 w-3.5" />
                     Sign out
@@ -294,10 +314,10 @@ export function AppHeader({
                 type="button"
                 onClick={() => onSelectTab(key)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   isActive
-                    ? 'bg-white text-teal-800 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-teal-600 to-teal-500 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" />

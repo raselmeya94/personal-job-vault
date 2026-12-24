@@ -442,6 +442,18 @@ export function getPaymentWindowInfo(
   const anchorMs = parseAppliedTimestampMs(anchorStr);
   if (anchorMs === null) return null;
 
+  if (anchorMs - nowMs > 5 * 60 * 1000) {
+    return {
+      hoursLeft: 0,
+      minutesLeft: 0,
+      label: 'Applied time is in the future — fix it',
+      overdue: false,
+      urgent: true,
+      critical: true,
+      deadlineIso: new Date(anchorMs + PAYMENT_WINDOW_HOURS * 60 * 60 * 1000).toISOString(),
+    };
+  }
+
   const deadlineMs = anchorMs + PAYMENT_WINDOW_HOURS * 60 * 60 * 1000;
   const diffMs = deadlineMs - nowMs;
 
@@ -450,7 +462,7 @@ export function getPaymentWindowInfo(
     return {
       hoursLeft: 0,
       minutesLeft: 0,
-      label: overdueHours > 0 ? `72h limit passed (${overdueHours}h ago)` : '72h payment window expired',
+      label: `Payment time ended ${overdueHours}h ago`,
       overdue: true,
       urgent: true,
       critical: true,
@@ -458,14 +470,15 @@ export function getPaymentWindowInfo(
     };
   }
 
-  const totalMinutes = Math.floor(diffMs / (1000 * 60));
-  const hoursLeft = Math.floor(totalMinutes / 60);
-  const minutesLeft = totalMinutes % 60;
+  const totalSeconds = Math.floor(diffMs / 1000);
+  const hoursLeft = Math.floor(totalSeconds / 3600);
+  const minutesLeft = Math.floor(totalSeconds / 60) % 60;
+  const secondsLeft = totalSeconds % 60;
 
   return {
     hoursLeft,
     minutesLeft,
-    label: `${hoursLeft}h ${minutesLeft}m left to pay`,
+    label: `${hoursLeft}h ${String(minutesLeft).padStart(2, '0')}m ${String(secondsLeft).padStart(2, '0')}s left to pay`,
     overdue: false,
     urgent: hoursLeft <= 24,
     critical: hoursLeft <= 12,
@@ -480,6 +493,7 @@ export interface UrgentAlertItem {
   kind: 'payment' | 'deadline';
   severity: 'critical' | 'warning';
   message: string;
+  payment?: PaymentWindowInfo;
 }
 
 export function collectUrgentAlerts(jobs: JobRecord[], nowMs = Date.now()): UrgentAlertItem[] {
@@ -495,8 +509,9 @@ export function collectUrgentAlerts(jobs: JobRecord[], nowMs = Date.now()): Urge
         kind: 'payment',
         severity: payWin.critical ? 'critical' : 'warning',
         message: payWin.overdue
-          ? 'Unpaid beyond 72h — verify portal immediately'
+          ? `${payWin.label} — if you paid, add the Password / Key`
           : `${payWin.label} (72h rule)`,
+        payment: payWin,
       });
       continue;
     }
@@ -839,7 +854,7 @@ export function validateJobCrossCheck(
   target: Pick<
     JobRecord,
     'postName' | 'organization' | 'status' | 'paymentStatus' | 'paymentRef' | 'userId' | 'password' | 'notes'
-  > & { id?: string; rowNumber?: number; endDate?: string },
+  > & { id?: string; rowNumber?: number; endDate?: string; appliedAt?: string },
   allJobs: JobRecord[],
   opts?: { previous?: JobRecord | null; extractedDoc?: ExtractedApplicantCopy | null }
 ): { errors: string[]; warnings: string[] } {
@@ -881,7 +896,13 @@ export function validateJobCrossCheck(
   if (deadlineAssessment.expired && statusOrDeadlineChanged) {
     if (target.status === 'Studying') {
       errors.push(deadlineAssessment.summary);
-    } else if (deadlineAssessment.over72h && target.status === 'Applied - Payment Pending') {
+    } else if (
+      deadlineAssessment.over72h &&
+      target.status === 'Applied - Payment Pending' &&
+      !uid &&
+      !opts?.extractedDoc
+    ) {
+      // With a User ID or an uploaded Unpaid PDF the application is proven; the overdue payment warning below applies instead.
       errors.push(deadlineAssessment.summary);
     }
   }
@@ -897,6 +918,44 @@ export function validateJobCrossCheck(
     errors.push(
       'Payment Status is "Paid" while Application Status is still "Applied - Payment Pending". Change status to "Paid & Confirmed", or set Payment Status to "Pending".'
     );
+  }
+
+  // PDF uploads fill User ID + Applied At together; manual edits in the pending stage must do the same.
+  if (
+    target.status === 'Applied - Payment Pending' &&
+    target.appliedAt !== undefined &&
+    !opts?.extractedDoc
+  ) {
+    const hasApplied = Boolean(target.appliedAt.trim());
+    if (uid && !hasApplied) {
+      errors.push(
+        'User ID needs an Applied Timestamp — enter the applied time (from the Unpaid PDF) together with the User ID, or upload the Unpaid Applicant Copy.'
+      );
+    } else if (hasApplied && !uid) {
+      errors.push(
+        'Applied Timestamp needs a User ID — enter the User ID together with the applied time, or upload the Unpaid Applicant Copy.'
+      );
+    }
+  }
+
+  const appliedMs = target.appliedAt ? parseAppliedTimestampMs(target.appliedAt) : null;
+  const circularEndMs = parseScheduleDateTime(target.endDate || '')?.ms ?? null;
+  if (appliedMs !== null && appliedMs - Date.now() > 5 * 60 * 1000) {
+    errors.push(
+      'Applied Timestamp is in the future — enter the actual time you submitted the application (printed on the Unpaid PDF).'
+    );
+  } else if (appliedMs !== null && circularEndMs !== null && appliedMs > circularEndMs + 60 * 1000) {
+    errors.push(
+      `Applied Timestamp is after the application deadline (${formatScheduleDisplay(target.endDate || '')} BST), which is impossible. Clear it (leave empty) or upload the Unpaid PDF to set the real apply time.`
+    );
+  } else if (appliedMs !== null && target.status === 'Applied - Payment Pending') {
+    const overdueHours =
+      Math.floor((Date.now() - appliedMs) / (60 * 60 * 1000)) - PAYMENT_WINDOW_HOURS;
+    if (overdueHours >= 0) {
+      warnings.push(
+        `The 72h payment window already ended ${overdueHours}h ago. If you already paid, change status to "Paid & Confirmed" and enter your Password / Key; otherwise this application has likely lapsed.`
+      );
+    }
   }
 
   const paidStage = isPaidOrBeyondStage(target.status, target.paymentStatus);

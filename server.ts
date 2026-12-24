@@ -1010,11 +1010,11 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
       },
       appliedAt: {
         type: 'string',
-        description: 'Submission or PDF generation/download timestamp printed at the bottom/header (e.g., "Download on: 23/12/2026 15:09:48" -> "2026-12-23T15:09:48+06:00"). Always convert DD/MM/YYYY to YYYY-MM-DD and Bangla digits to ASCII.',
+        description: 'Only an explicit application SUBMISSION time if one is printed. Do NOT put the "pay the application fee within <time>" deadline or a PDF download time here (leave empty if unsure). Convert DD/MM/YYYY to YYYY-MM-DD and Bangla digits to ASCII.',
       },
       feeDeadline: {
         type: 'string',
-        description: 'Exact 72-hour fee payment deadline printed near the SMS instructions (e.g., "2026-12-26 15:09:48"), else empty string.',
+        description: 'The time after "pay the application fee within" in the SMS instructions (e.g., "2026-12-26 15:09:48"). This is the END of the 72-hour payment window, not the apply time. Empty string if absent.',
       },
       paymentInstruction: {
         type: 'string',
@@ -1115,8 +1115,8 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
         'You are a precision document reader for Bangladesh government Teletalk & bank job Applicant Copies ([UNPAID] or [PAID]) and Admit Cards. ' +
         'Extract ONLY exact factual values visibly printed in the document. ' +
         'Always read the exact User ID letter-by-letter (e.g., ZKGW2VDL), the exact post name (splitting English and Bangla parts when both appear), ' +
-        'the payment badge ([UNPAID] vs [PAID] vs Admit Card), the exact Download/Submission timestamp (convert DD/MM/YYYY HH:mm:ss to ISO with +06:00 BST timezone), ' +
-        'the 72-hour fee payment deadline, and the SMS payment instruction. Convert Bangla digits (০-৯) to ASCII (0-9). Leave absent fields empty.';
+        'the payment badge ([UNPAID] vs [PAID] vs Admit Card), the time printed after "pay the application fee within" as feeDeadline (this is the END of the 72-hour payment window, never the apply time), ' +
+        'any explicitly printed application submission time as appliedAt (leave empty otherwise), and the SMS payment instruction. Convert Bangla digits (০-৯) to ASCII (0-9). Leave absent fields empty.';
 
       const inputParts: any[] = [
         {
@@ -1203,6 +1203,15 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
         ? parsed.paymentStatus
         : 'Unknown';
 
+      // The unpaid copy only prints the payment deadline (apply time + 72h), so derive the apply time from it.
+      const feeDeadlineIso = normalizeBstTimestamp(parsed?.feeDeadline);
+      const feeDeadlineMs = feeDeadlineIso ? Date.parse(feeDeadlineIso) : NaN;
+      const derivedAppliedAt = Number.isNaN(feeDeadlineMs)
+        ? ''
+        : new Date(feeDeadlineMs - 72 * 60 * 60 * 1000 + 6 * 60 * 60 * 1000)
+            .toISOString()
+            .replace(/\.\d{3}Z$/, '+06:00');
+
       res.json({
         extracted: {
           documentType: docType,
@@ -1213,7 +1222,7 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
           circularRef: toAsciiDigits(sanitizeString(parsed?.circularRef)),
           userId: toAsciiDigits(sanitizeString(parsed?.userId)).toUpperCase(),
           paymentStatus: payStatus,
-          appliedAt: normalizeBstTimestamp(parsed?.appliedAt),
+          appliedAt: docType === 'applicant_unpaid' && derivedAppliedAt ? derivedAppliedAt : normalizeBstTimestamp(parsed?.appliedAt),
           feeDeadline: toAsciiDigits(sanitizeString(parsed?.feeDeadline)),
           paymentInstruction: toAsciiDigits(sanitizeString(parsed?.paymentInstruction)),
           examDateHint: toAsciiDigits(sanitizeString(parsed?.examDateHint)),

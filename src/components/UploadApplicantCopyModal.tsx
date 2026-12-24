@@ -269,8 +269,7 @@ function suggestStage(
     if (
       currStatus === 'Paid & Confirmed' ||
       currStatus === 'Admit Card Ready' ||
-      currStatus === 'Exam Done' ||
-      currStatus === 'Past Deadline - Needs Setup'
+      currStatus === 'Exam Done'
     ) {
       return { status: currStatus, paymentStatus: currPayment };
     }
@@ -392,6 +391,7 @@ export function UploadApplicantCopyModal({
           paymentStatus: effectiveNextPayment,
           userId,
           password: effectivePassword,
+          appliedAt,
         },
         jobs,
         { previous: matchedJob, extractedDoc: extracted }
@@ -400,11 +400,6 @@ export function UploadApplicantCopyModal({
 
   const timestampMs = appliedAt.trim() ? new Date(appliedAt.trim()).getTime() : NaN;
   const timestampInvalid = Boolean(appliedAt.trim() && Number.isNaN(timestampMs));
-  const paymentWindowExpired = Boolean(
-    docType === 'applicant_unpaid' &&
-      !Number.isNaN(timestampMs) &&
-      Date.now() - timestampMs > 72 * 60 * 60 * 1000
-  );
   const hasHigherStageDoc = Boolean(
     docType === 'applicant_unpaid' &&
       storedLinks.some((l) => l.kind === 'paid' || l.kind === 'admit')
@@ -416,10 +411,12 @@ export function UploadApplicantCopyModal({
   );
 
   const targetFolderName = matchedJob
-    ? sanitizeDriveFolderName(matchedJob.postName)
-    : extracted?.postNameEnglish || extracted?.postName
-      ? sanitizeDriveFolderName(extracted.postNameEnglish || extracted.postName)
-      : 'Select a job';
+    ? storedLinks.some((l) => l.kind === 'folder')
+      ? "this job's existing Drive folder"
+      : sanitizeDriveFolderName(
+          [matchedJob.organization, matchedJob.postName].filter((s) => s.trim()).join(' - ')
+        )
+    : 'Select a job';
   const desiredFileName = selectedFile
     ? buildDesiredFileName(docType, userId, selectedFile)
     : '';
@@ -557,7 +554,12 @@ export function UploadApplicantCopyModal({
       setUserId(resolvedUid);
       setPassword(resolvedPwd);
       setUserIdChoice(ext.userId ? 'pdf' : 'ledger');
-      setAppliedAt(ext.appliedAt || chosen?.appliedAt || new Date().toISOString());
+      // Unpaid PDF is the source of truth (pay-within time minus 72h); other docs never overwrite a saved apply time.
+      setAppliedAt(
+        ext.documentType === 'applicant_unpaid'
+          ? ext.appliedAt || chosen?.appliedAt || ''
+          : chosen?.appliedAt || ext.appliedAt || ''
+      );
 
       const stage = suggestStage(ext.documentType, chosen);
       setNextStatus(stage.status);
@@ -653,7 +655,7 @@ export function UploadApplicantCopyModal({
       nextPaymentStatus: effectiveNextPayment,
       userId: userId.trim(),
       password: showPasswordField ? password.trim() : undefined,
-      appliedAt: appliedAt.trim() || new Date().toISOString(),
+      appliedAt: appliedAt.trim(),
       feeDeadline: extracted?.feeDeadline || '',
       paymentInstruction: extracted?.paymentInstruction || '',
       examDateHint: extracted?.examDateHint || '',
@@ -685,16 +687,21 @@ export function UploadApplicantCopyModal({
     >
       <form
         onSubmit={handleConfirmSubmit}
-        className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+        className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white border-t-4 border-t-teal-500 p-6 shadow-2xl shadow-slate-900/20"
       >
-        <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-3.5">
-          <div>
-            <h3 className="text-base font-semibold text-slate-900">
-              Upload Applicant Copy / Admit Card
-            </h3>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Cross-checks post name, existing Drive PDFs, organization, and User ID against your Ledger before saving.
-            </p>
+        <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-600 to-indigo-500 text-white shadow-lg shadow-teal-600/30">
+              <FileUp className="h-4 w-4" />
+            </span>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Upload Applicant Copy / Admit Card
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Cross-checks post name, existing Drive PDFs, organization, and User ID against your Ledger before saving.
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -721,7 +728,7 @@ export function UploadApplicantCopyModal({
               type="button"
               disabled={reading || busy}
               onClick={() => fileInputRef.current?.click()}
-              className="flex w-full items-center justify-between gap-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-4 text-left transition-colors hover:border-teal-600 hover:bg-teal-50/40 disabled:opacity-60"
+              className="flex w-full items-center justify-between gap-3 rounded-xl border-2 border-dashed border-teal-300/70 bg-gradient-to-br from-teal-50/60 to-indigo-50/40 px-4 py-5 text-left transition-all hover:-translate-y-0.5 hover:border-teal-500 hover:shadow-lg hover:shadow-teal-600/10 disabled:opacity-60"
             >
               <div className="flex min-w-0 items-center gap-3">
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-teal-700 shadow-xs">
@@ -819,7 +826,7 @@ export function UploadApplicantCopyModal({
                     handleSelectJob(picked);
                   }}
                   required
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                  className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 >
                   <option value="">-- Select job application --</option>
                   {selectableJobs.map((job) => (
@@ -1007,7 +1014,7 @@ export function UploadApplicantCopyModal({
               )}
 
               {/* Shared validateJobCrossCheck errors & warnings + extra checks */}
-              {matchedJob && !isPostMismatch && (crossCheck.errors.length > 0 || crossCheck.warnings.length > 0 || hasHigherStageDoc || studyingJumpNotice || paymentWindowExpired) && (
+              {matchedJob && !isPostMismatch && (crossCheck.errors.length > 0 || crossCheck.warnings.length > 0 || hasHigherStageDoc || studyingJumpNotice) && (
                 <div
                   role="alert"
                   className={`rounded-lg border px-3.5 py-2.5 text-xs leading-relaxed ${
@@ -1032,9 +1039,6 @@ export function UploadApplicantCopyModal({
                       {studyingJumpNotice && (
                         <p>This job is still in <strong>Studying</strong> stage and will jump directly to <strong>{nextStatus}</strong>.</p>
                       )}
-                      {paymentWindowExpired && (
-                        <p>Based on the application timestamp, the 72-hour payment window may already be overdue.</p>
-                      )}
                       {switchTarget && (
                         <button
                           type="button"
@@ -1049,7 +1053,7 @@ export function UploadApplicantCopyModal({
                 </div>
               )}
 
-              {matchedJob && !isPostMismatch && crossCheck.errors.length === 0 && crossCheck.warnings.length === 0 && !existingDocForType && !hasUserIdCorrectionOpportunity && !paymentWindowExpired && (
+              {matchedJob && !isPostMismatch && crossCheck.errors.length === 0 && crossCheck.warnings.length === 0 && !existingDocForType && !hasUserIdCorrectionOpportunity && (
                 <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/60 px-3.5 py-2 text-xs font-medium text-emerald-900">
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
                   <span>Validated against Google Sheet Ledger — no conflicts found.</span>
@@ -1076,7 +1080,7 @@ export function UploadApplicantCopyModal({
               {/* Editable extracted fields */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-slate-700">User ID</span>
+                  <span className="mb-1.5 block text-xs font-semibold text-slate-700">User ID</span>
                   <input
                     type="text"
                     value={userId}
@@ -1088,18 +1092,18 @@ export function UploadApplicantCopyModal({
                       else if (upper && upper === existingRowUid) setUserIdChoice('ledger');
                     }}
                     placeholder="e.g., ZKGW2VDL"
-                    className={`w-full rounded-md border px-3 py-2 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
+                    className={`w-full rounded-xl border-2 px-3 py-2 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
                       crossCheck.errors.length > 0
                         ? 'border-red-400 bg-red-50/40 focus:border-red-600 focus:ring-red-600/15'
                         : isCorrectingUserId
                           ? 'border-sky-400 bg-sky-50/40 focus:border-sky-600 focus:ring-sky-600/15'
-                          : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
+                          : 'border-slate-200 focus:border-teal-500 focus:ring-teal-500/20'
                     }`}
                   />
                 </label>
 
                 <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-slate-700">Document Type</span>
+                  <span className="mb-1.5 block text-xs font-semibold text-slate-700">Document Type</span>
                   <select
                     value={docType}
                     onChange={(e) => {
@@ -1110,7 +1114,7 @@ export function UploadApplicantCopyModal({
                       setNextStatus(stage.status);
                       setNextPaymentStatus(stage.paymentStatus);
                     }}
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                   >
                     <option value="applicant_unpaid">Applicant&apos;s Copy [UNPAID]</option>
                     <option value="applicant_paid">Applicant&apos;s Copy [PAID]</option>
@@ -1121,7 +1125,7 @@ export function UploadApplicantCopyModal({
 
                 {showPasswordField && (
                   <label className="block sm:col-span-2">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       {isNeedsSetupTarget
                         ? 'Password / Key (optional — entering marks Paid & Confirmed)'
                         : `Password / Key * (required for Paid / ${nextStatus})`}
@@ -1136,10 +1140,10 @@ export function UploadApplicantCopyModal({
                           ? 'Enter password if already paid (auto-promotes to Paid)'
                           : 'Enter password received after payment'
                       }
-                      className={`w-full rounded-md border px-3 py-2 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
+                      className={`w-full rounded-xl border-2 px-3 py-2 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
                         missingPaidPassword
                           ? 'border-red-400 bg-red-50/40 focus:border-red-600 focus:ring-red-600/15'
-                          : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
+                          : 'border-slate-200 focus:border-teal-500 focus:ring-teal-500/20'
                       }`}
                     />
                     {isNeedsSetupTarget && normalizedPwdInput && (
@@ -1156,24 +1160,41 @@ export function UploadApplicantCopyModal({
                 )}
 
                 <label className="block sm:col-span-2">
-                  <span className="mb-1 block text-xs font-medium text-slate-700">
-                    Application Timestamp (starts 72h payment alert timer)
+                  <span className="mb-1.5 block text-xs font-semibold text-slate-700">
+                    Application Timestamp (PDF &ldquo;pay within&rdquo; time minus 72h)
                   </span>
                   <input
                     type="text"
                     value={appliedAt}
                     onChange={(e) => setAppliedAt(e.target.value)}
                     placeholder="2026-12-23T15:09:48+06:00"
-                    className={`w-full rounded-md border px-3 py-2 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
+                    className={`w-full rounded-xl border-2 px-3 py-2 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
                       timestampInvalid
                         ? 'border-red-400 bg-red-50/40 focus:border-red-600 focus:ring-red-600/15'
-                        : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
+                        : 'border-slate-200 focus:border-teal-500 focus:ring-teal-500/20'
                     }`}
                   />
-                  {timestampInvalid && (
+                  {timestampInvalid ? (
                     <span className="mt-1 block text-[11px] text-red-700">
                       Invalid date/time format. Example: 2026-12-23T15:09:48+06:00
                     </span>
+                  ) : (
+                    appliedAt.trim() && (
+                      <span className="mt-1 block text-[11px] text-emerald-700">
+                        Payment countdown ends{' '}
+                        {new Date(timestampMs + 72 * 60 * 60 * 1000).toLocaleString('en-GB', {
+                          timeZone: 'Asia/Dhaka',
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                          hour12: true,
+                        })}{' '}
+                        BST.
+                      </span>
+                    )
                   )}
                 </label>
               </div>

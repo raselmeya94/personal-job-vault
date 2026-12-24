@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  Banknote,
+  Building2,
   Calendar,
+  CalendarDays,
   Check,
   Clock,
   Copy,
@@ -11,7 +14,9 @@ import {
   EyeOff,
   FileUp,
   FolderOpen,
+  GraduationCap,
   KeyRound,
+  ListChecks,
   Lock,
   Pencil,
   RefreshCw,
@@ -47,6 +52,7 @@ import {
 } from '../lib/deadlines';
 import { parseDriveLinksFromNotes } from '../lib/googleDrive';
 import { notify } from '../lib/notify';
+import { PaymentCountdown } from './PaymentCountdown';
 
 export type LedgerFilterKey = 'all' | 'studying' | 'needs_setup' | 'pending' | 'ready' | 'done';
 
@@ -71,19 +77,31 @@ function isSafeHttpUrl(url: string): boolean {
   }
 }
 
-function statusTextColor(status: ApplicationStatus): string {
+const BST_STAMP_FORMAT: Intl.DateTimeFormatOptions = {
+  timeZone: 'Asia/Dhaka',
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: true,
+};
+
+function statusPill(status: ApplicationStatus): { pill: string; dot: string } {
   switch (status) {
     case 'Paid & Confirmed':
     case 'Admit Card Ready':
-      return 'text-green-700';
+      return { pill: 'bg-emerald-50 text-emerald-800 ring-emerald-200', dot: 'bg-emerald-500' };
     case 'Applied - Payment Pending':
-      return 'text-amber-700';
+      return { pill: 'bg-amber-50 text-amber-800 ring-amber-200', dot: 'bg-amber-500' };
     case 'Past Deadline - Needs Setup':
-      return 'text-rose-700';
+      return { pill: 'bg-rose-50 text-rose-800 ring-rose-200', dot: 'bg-rose-500' };
     case 'Expired':
-      return 'text-red-700';
+      return { pill: 'bg-red-50 text-red-800 ring-red-200', dot: 'bg-red-500' };
+    case 'Exam Done':
+      return { pill: 'bg-slate-100 text-slate-700 ring-slate-200', dot: 'bg-slate-400' };
     default:
-      return 'text-slate-700';
+      return { pill: 'bg-sky-50 text-sky-800 ring-sky-200', dot: 'bg-sky-500' };
   }
 }
 
@@ -107,11 +125,24 @@ export function ApplicationsLedger({
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editingJob, setEditingJob] = useState<JobRecord | null>(null);
+  const [previewJob, setPreviewJob] = useState<JobRecord | null>(null);
+  const [previewTab, setPreviewTab] = useState<'overview' | 'eligibility' | 'login'>('overview');
+  useEffect(() => {
+    setPreviewTab('overview');
+  }, [previewJob?.id]);
   const [editTab, setEditTab] = useState<'status' | 'details'>('status');
+  const [saveTried, setSaveTried] = useState(false);
+  const [tick, setTick] = useState(0);
+
+  // Re-render every second so the h:m:s payment countdown stays live.
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((t) => t + 1), 1000);
+    return () => window.clearInterval(id);
+  }, []);
   const startPickerRef = useRef<HTMLInputElement | null>(null);
   const endPickerRef = useRef<HTMLInputElement | null>(null);
 
-  const urgentAlerts = useMemo(() => collectUrgentAlerts(jobs), [jobs]);
+  const urgentAlerts = useMemo(() => collectUrgentAlerts(jobs), [jobs, tick]);
 
   const stats = useMemo(() => {
     const total = jobs.length;
@@ -197,6 +228,7 @@ export function ApplicationsLedger({
   const handleOpenEdit = (job: JobRecord, initialTab?: 'status' | 'details') => {
     const locked = isLockedExpired(job);
     setEditTab(locked ? 'details' : initialTab || 'status');
+    setSaveTried(false);
     setEditingJob({ ...job });
   };
 
@@ -292,6 +324,7 @@ export function ApplicationsLedger({
 
     const locked = editingOriginal ? isLockedExpired(editingOriginal) : false;
     if (!locked && editCheck.errors.length > 0) {
+      setSaveTried(true);
       setEditTab('status');
       notify('error', 'Cannot save stage update', editCheck.errors[0]);
       return;
@@ -314,10 +347,6 @@ export function ApplicationsLedger({
           : editingJob.paymentStatus;
 
     const nowIso = new Date().toISOString();
-    const shouldStampApplied =
-      !locked &&
-      finalStatus === 'Paid & Confirmed' &&
-      !editingJob.appliedAt.trim();
 
     if (autoPromotePaid) {
       notify(
@@ -350,9 +379,7 @@ export function ApplicationsLedger({
       password: locked && editingOriginal ? editingOriginal.password : editingJob.password.trim(),
       appliedAt: locked && editingOriginal
         ? editingOriginal.appliedAt
-        : shouldStampApplied
-          ? nowIso
-          : editingJob.appliedAt.trim(),
+        : editingJob.appliedAt.trim(),
       updatedAt: nowIso,
     });
     setEditingJob(null);
@@ -361,21 +388,26 @@ export function ApplicationsLedger({
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold tracking-tight text-slate-900">
+        <div className="flex items-start gap-3.5">
+          <span className="hidden h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-600 to-indigo-500 text-white shadow-lg shadow-teal-500/30 sm:flex">
+            <ListChecks className="h-6 w-6" />
+          </span>
+          <div>
+          <h2 className="text-2xl font-extrabold tracking-tight text-slate-900">
             Applications ledger
           </h2>
           <p className="mt-1 text-sm text-slate-600">
             Live rows from your connected Google Sheet, with 72-hour unpaid
             payment countdowns and stored admit-card credentials.
           </p>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {jobs.length > 0 && (
             <button
               type="button"
               onClick={() => onOpenUploadCopy(null)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-teal-800 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-semibold text-white whitespace-nowrap"
             >
               <FileUp className="h-3.5 w-3.5" />
               Upload Applicant Copy
@@ -385,7 +417,7 @@ export function ApplicationsLedger({
             type="button"
             onClick={onRefresh}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-sm hover:border-teal-300 hover:text-teal-800 whitespace-nowrap"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Sync sheet
@@ -397,75 +429,85 @@ export function ApplicationsLedger({
       {urgentAlerts.length > 0 && (
         <div
           role="alert"
-          className={`rounded-lg border px-4 py-3.5 ${
+          className={`overflow-hidden rounded-xl border shadow-sm ${
             urgentAlerts.some((a) => a.severity === 'critical')
-              ? 'border-red-200 bg-red-50 text-red-900'
-              : 'border-amber-200 bg-amber-50 text-amber-900'
+              ? 'border-red-200 bg-gradient-to-r from-red-50 to-white'
+              : 'border-amber-200 bg-gradient-to-r from-amber-50 to-white'
           }`}
         >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-xs font-semibold">
-                {urgentAlerts.length} urgent reminder
-                {urgentAlerts.length === 1 ? '' : 's'} — complete payment
-                within 72 hours of applying to prevent cancellation
+          <div className="flex items-center gap-3 border-b border-black/5 px-4 py-3">
+            <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-red-600 text-white">
+              <span className="absolute inset-0 animate-ping rounded-full bg-red-500/40" />
+              <AlertTriangle className="relative h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-slate-900">
+                {urgentAlerts.length} urgent reminder{urgentAlerts.length === 1 ? '' : 's'}
               </p>
-              <div className="flex flex-col gap-1 text-xs">
-                {urgentAlerts.slice(0, 4).map((alert) => (
-                  <div
-                    key={`${alert.jobId}-${alert.kind}`}
-                    className="flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <span className="truncate">
-                      <span className="font-medium">{alert.postName}</span>
-                      {alert.organization ? ` (${alert.organization})` : ''} —{' '}
-                      <span className="font-mono font-tabular">{alert.message}</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = jobs.find((j) => j.id === alert.jobId);
-                        if (target) handleOpenEdit(target);
-                      }}
-                      className="font-semibold underline underline-offset-2 whitespace-nowrap shrink-0"
-                    >
-                      Update now
-                    </button>
-                  </div>
-                ))}
-              </div>
+              <p className="text-xs text-slate-600">
+                Complete payment within 72 hours of applying to prevent cancellation
+              </p>
             </div>
           </div>
+          <ul className="divide-y divide-black/5">
+            {urgentAlerts.slice(0, 4).map((alert) => (
+              <li
+                key={`${alert.jobId}-${alert.kind}`}
+                className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-l-4 px-4 py-3 ${
+                  alert.severity === 'critical' ? 'border-l-red-500' : 'border-l-amber-400'
+                }`}
+              >
+                <div className="min-w-0 flex-1 basis-56">
+                  <p className="truncate text-sm font-semibold text-slate-900">{alert.postName}</p>
+                  <p className="truncate text-xs text-slate-500">
+                    {alert.organization || 'Saved application'}
+                  </p>
+                </div>
+                {alert.payment ? (
+                  <PaymentCountdown info={alert.payment} />
+                ) : (
+                  <span className="text-xs font-medium text-amber-800">{alert.message}</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = jobs.find((j) => j.id === alert.jobId);
+                    if (target) handleOpenEdit(target);
+                  }}
+                  className="shrink-0 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-teal-700"
+                >
+                  Update now
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
       {/* Clean hairline summary strip */}
-      <div className="grid grid-cols-2 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-        <div className="px-5 py-4">
-          <p className="text-xs text-slate-500">Tracked applications</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-slate-900 font-tabular">
-            {stats.total}
-          </p>
-        </div>
-        <div className="px-5 py-4">
-          <p className="text-xs text-slate-500">Deadlines within 5 days</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-amber-700 font-tabular">
-            {stats.dueSoon}
-          </p>
-        </div>
-        <div className="px-5 py-4">
-          <p className="text-xs text-slate-500">Payment pending (72h)</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-red-700 font-tabular">
-            {stats.paymentPending}
-          </p>
-        </div>
-        <div className="px-5 py-4">
-          <p className="text-xs text-slate-500">Admit keys stored</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-teal-800 font-tabular">
-            {stats.keysStored}
-          </p>
-        </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {(
+          [
+            ['Tracked applications', stats.total, ListChecks, 'from-slate-700 to-slate-500'],
+            ['Deadlines within 5 days', stats.dueSoon, CalendarDays, 'from-amber-500 to-orange-500'],
+            ['Payment pending (72h)', stats.paymentPending, Clock, 'from-red-500 to-rose-500'],
+            ['Admit keys stored', stats.keysStored, KeyRound, 'from-teal-500 to-emerald-500'],
+          ] as const
+        ).map(([label, value, Icon, chip]) => (
+          <div
+            key={label}
+            className="relative flex items-center gap-3.5 overflow-hidden rounded-2xl border border-slate-200/80 bg-white px-4 py-4"
+          >
+            <div className={`pointer-events-none absolute -right-6 -top-6 h-20 w-20 rounded-full bg-gradient-to-br ${chip} opacity-10`} />
+            <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br ${chip} text-white shadow-md`}>
+              <Icon className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <p className="font-display text-2xl font-extrabold leading-none text-slate-900 font-tabular">{value}</p>
+              <p className="mt-1 truncate text-xs font-medium text-slate-500">{label}</p>
+            </div>
+          </div>
+        ))}
       </div>
 
       {/* Search and segmented status filter */}
@@ -477,11 +519,11 @@ export function ApplicationsLedger({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search post, org, grade, or ID..."
-            className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+            className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-900 shadow-sm focus:border-teal-600 focus:outline-none focus:ring-4 focus:ring-teal-600/10"
           />
         </div>
 
-        <div className="flex items-center gap-1 overflow-x-auto rounded-md bg-slate-100 p-1">
+        <div className="flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-200/80 bg-white/70 p-1 shadow-sm backdrop-blur">
           {(
             [
               ['all', 'All'],
@@ -496,10 +538,10 @@ export function ApplicationsLedger({
               key={key}
               type="button"
               onClick={() => setFilter(key)}
-              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
                 filter === key
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-slate-900 text-white shadow-md'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
               <span>{label}</span>
@@ -586,13 +628,14 @@ export function ApplicationsLedger({
             </span>
           </div>
 
-          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-            <table className="w-full min-w-[960px] border-collapse text-left text-sm">
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+            <table className="w-full min-w-[1240px] border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                  <th className="px-4 py-3">Post &amp; Organization</th>
+                <tr className="border-b border-slate-200 bg-gradient-to-r from-slate-50 via-teal-50/40 to-indigo-50/40 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <th className="w-[34%] min-w-[320px] px-4 py-3">Post &amp; Organization</th>
                   <th className="px-4 py-3">Grade / Salary</th>
                   <th className="px-4 py-3">Window</th>
+                  <th className="px-4 py-3">Applied Time</th>
                   <th className="px-4 py-3">Status &amp; Payment</th>
                   <th className="px-4 py-3">Admit Credentials</th>
                   <th className="px-4 py-3 text-right">Actions</th>
@@ -617,39 +660,55 @@ export function ApplicationsLedger({
                     : studyingStyle
                       ? studyingStyle.rowClass
                       : 'hover:bg-slate-50/70';
+                  const accentClass = lockedExpired
+                    ? 'border-l-red-300'
+                    : payWin?.overdue || payWin?.critical
+                      ? 'border-l-red-500'
+                      : payWin
+                        ? 'border-l-amber-400'
+                        : effectiveStatus === 'Paid & Confirmed' || effectiveStatus === 'Admit Card Ready'
+                          ? 'border-l-emerald-500'
+                          : effectiveStatus === 'Past Deadline - Needs Setup'
+                            ? 'border-l-rose-400'
+                            : studyingStyle
+                              ? 'border-l-sky-400'
+                              : 'border-l-transparent';
 
                   return (
                     <tr
                       key={`${job.id}-${job.rowNumber}`}
-                      className={`align-top transition-colors ${rowBgClass}`}
+                      className={`group align-top border-l-4 transition-colors ${accentClass} ${rowBgClass}`}
                     >
-                      <td className="px-4 py-3.5 max-w-[260px]">
+                      <td className="min-w-[320px] max-w-[460px] px-4 py-4">
                         <p
-                          className={`font-medium ${
+                          title={`${job.postName} — click to preview`}
+                          onClick={() => setPreviewJob(job)}
+                          className={`cursor-pointer line-clamp-3 text-[15px] font-bold leading-snug transition-colors hover:text-teal-700 ${
                             lockedExpired ? 'text-slate-600' : 'text-slate-900'
                           }`}
                         >
                           {job.postName || 'Untitled post'}
                         </p>
-                        <p className="mt-0.5 text-xs text-slate-600">
-                          {job.organization || 'Organization not set'}
+                        <p className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-slate-600">
+                          <Building2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-600" />
+                          <span className="line-clamp-2">{job.organization || 'Organization not set'}</span>
                         </p>
                         {(job.qualifications || job.applicationFee) && (
-                          <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500">
+                          <p className="mt-2 line-clamp-2 rounded-lg border-l-2 border-teal-300 bg-slate-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-500">
                             {job.qualifications}
                             {job.qualifications && job.applicationFee ? ' · ' : ''}
                             {job.applicationFee ? `Fee: ${job.applicationFee}` : ''}
                           </p>
                         )}
                         {driveLinks.length > 0 && (
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
                             {driveLinks.map((lnk) => (
                               <a
                                 key={lnk.url}
                                 href={lnk.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-teal-800 transition-colors hover:border-teal-300 hover:bg-teal-50"
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-[10px] font-semibold text-teal-800 transition-all hover:-translate-y-0.5 hover:border-teal-400 hover:bg-teal-100 hover:shadow-sm"
                               >
                                 <FolderOpen className="h-2.5 w-2.5" />
                                 {lnk.label}
@@ -659,60 +718,88 @@ export function ApplicationsLedger({
                         )}
                       </td>
 
-                      <td className="px-4 py-3.5 font-mono text-xs font-tabular text-slate-700 whitespace-nowrap">
-                        <p className="font-medium text-slate-900">{job.grade || '—'}</p>
-                        <p className="mt-0.5 text-slate-500">{job.salary || '—'}</p>
+                      <td className="px-4 py-4 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2 py-1 text-xs font-bold text-indigo-700 ring-1 ring-inset ring-indigo-100">
+                          <GraduationCap className="h-3.5 w-3.5" />
+                          {job.grade || '—'}
+                        </span>
+                        <p className="mt-2 inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-slate-700 font-tabular">
+                          <Banknote className="h-3.5 w-3.5 text-emerald-600" />
+                          {job.salary || '—'}
+                        </p>
                       </td>
 
-                      <td className="px-4 py-3.5 font-mono text-xs font-tabular whitespace-nowrap">
+                      <td className="px-4 py-4 text-xs whitespace-nowrap">
                         {(() => {
-                          const startFmt = formatScheduleDisplay(job.startDate);
-                          const endFmt = formatScheduleDisplay(job.endDate);
-                          const hasAnyTime = startFmt.includes('·') || endFmt.includes('·');
-                          if (hasAnyTime) {
-                            return (
-                              <div className="space-y-0.5 text-slate-600">
-                                <p>{startFmt || '—'}</p>
-                                <p className="text-slate-800">→ {endFmt || '—'}</p>
-                              </div>
-                            );
-                          }
+                          const [sDate, sTime] = formatScheduleDisplay(job.startDate).split(' · ');
+                          const [eDate, eTime] = formatScheduleDisplay(job.endDate).split(' · ');
                           return (
-                            <p className="text-slate-600">
-                              {startFmt || '—'} → {endFmt || '—'}
-                            </p>
+                            <div className="space-y-1.5 font-tabular">
+                              <div className="flex items-baseline gap-2">
+                                <span className="w-11 text-[10px] font-bold uppercase tracking-wider text-slate-400">Opens</span>
+                                <span className="font-mono font-semibold text-slate-600">{sDate || '—'}</span>
+                                {sTime && <span className="font-mono text-slate-400">{sTime}</span>}
+                              </div>
+                              <div className="flex items-baseline gap-2">
+                                <span className="w-11 text-[10px] font-bold uppercase tracking-wider text-slate-400">Closes</span>
+                                <span className="font-mono font-bold text-slate-900">{eDate || '—'}</span>
+                                {eTime && <span className="font-mono font-semibold text-slate-600">{eTime}</span>}
+                              </div>
+                            </div>
                           );
                         })()}
                         {studyingStyle ? (
                           <p
-                            className={`mt-1 inline-flex items-center gap-1.5 text-[11px] ${studyingStyle.textClass}`}
+                            className={`mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/80 px-2.5 py-1 text-[11px] font-semibold shadow-sm ring-1 ring-inset ring-slate-200 ${studyingStyle.textClass}`}
                           >
-                            <span
-                              className={`h-2 w-2 rounded-full shrink-0 ${studyingStyle.dotClass}`}
-                            />
+                            <span className={`h-2 w-2 shrink-0 rounded-full ${studyingStyle.dotClass}`} />
                             {studyingStyle.label}
                           </p>
                         ) : (
                           deadline && (
                             <p
-                              className={`mt-0.5 text-[11px] font-medium ${
+                              className={`mt-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${
                                 deadline.expired
-                                  ? 'text-red-700'
+                                  ? 'bg-red-50 text-red-700 ring-red-200'
                                   : deadline.urgent
-                                    ? 'text-amber-700'
-                                    : 'text-slate-500'
+                                    ? 'bg-amber-50 text-amber-800 ring-amber-200'
+                                    : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
                               }`}
                             >
+                              <Clock className="h-3 w-3" />
                               {deadline.label}
                             </p>
                           )
                         )}
                       </td>
 
-                      <td className="px-4 py-3.5 text-xs whitespace-nowrap">
-                        <p className={`font-semibold ${statusTextColor(effectiveStatus)}`}>
+                      <td className="px-4 py-4 text-xs whitespace-nowrap">
+                        {(() => {
+                          const appliedMs = parseAppliedTimestampMs(job.appliedAt);
+                          if (appliedMs === null) {
+                            return <span className="text-slate-300">{job.appliedAt.trim() || '—'}</span>;
+                          }
+                          const [aDate, aTime] = new Date(appliedMs).toLocaleString('en-GB', BST_STAMP_FORMAT).split(', ');
+                          return (
+                            <>
+                              <p className="font-mono font-bold text-slate-800 font-tabular">{aDate}</p>
+                              <p className="font-mono text-slate-500 font-tabular">{aTime} BST</p>
+                              <p className="mt-2 inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+                                <Clock className="h-3 w-3" />
+                                Pay by {new Date(appliedMs + 72 * 60 * 60 * 1000).toLocaleString('en-GB', BST_STAMP_FORMAT)}
+                              </p>
+                            </>
+                          );
+                        })()}
+                      </td>
+
+                      <td className="px-4 py-4 text-xs whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${statusPill(effectiveStatus).pill}`}
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${statusPill(effectiveStatus).dot}`} />
                           {effectiveStatus}
-                        </p>
+                        </span>
                         {lockedExpired ? (
                           <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-red-700/90">
                             <Lock className="h-3 w-3" />
@@ -748,22 +835,26 @@ export function ApplicationsLedger({
                           </p>
                         )}
                         {payWin ? (
-                          <p
-                            className={`mt-1 inline-flex items-center gap-1 font-mono text-[11px] font-semibold font-tabular ${
-                              payWin.critical ? 'text-red-700' : 'text-amber-700'
-                            }`}
-                          >
-                            <Clock className="h-3 w-3" />
-                            {payWin.label}
-                          </p>
+                          <div className="mt-2">
+                            <PaymentCountdown info={payWin} />
+                            {payWin.overdue && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEdit(job, 'status')}
+                                className="mt-1.5 inline-flex items-center rounded-md border border-teal-200 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-800 transition-colors hover:bg-teal-100"
+                              >
+                                Paid? Add password
+                              </button>
+                            )}
+                          </div>
                         ) : effectiveStatus === 'Applied - Payment Pending' ? (
-                          <p className="mt-1 text-[11px] text-amber-700">
+                          <p className="mt-2 rounded-md border border-dashed border-amber-300 bg-amber-50/60 px-2 py-1 text-[11px] text-amber-800">
                             Upload Unpaid PDF to confirm 72h timer
                           </p>
                         ) : null}
                       </td>
 
-                      <td className="px-4 py-3.5 text-xs whitespace-nowrap">
+                      <td className="px-4 py-4 text-xs whitespace-nowrap">
                         {lockedExpired ? (
                           <span className="text-[11px] text-slate-400">
                             Unavailable (expired)
@@ -846,24 +937,33 @@ export function ApplicationsLedger({
                         )}
                       </td>
 
-                      <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
+                      <td className="px-4 py-4 align-top whitespace-nowrap">
+                        <div className="ml-auto flex w-[156px] flex-col gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewJob(job)}
+                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 ring-1 ring-inset ring-indigo-100 transition-all hover:-translate-y-0.5 hover:bg-indigo-100 hover:shadow-sm"
+                            title="Preview full details of this row"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            Preview
+                          </button>
                           {lockedExpired ? (
                             <button
                               type="button"
                               onClick={() => handleOpenEdit(job, 'details')}
-                              className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-white/80 hover:text-teal-800"
+                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-all hover:-translate-y-0.5 hover:border-teal-300 hover:text-teal-800 hover:shadow-sm"
                               title="Fix job details (salary, grade, deadline). Status & payment remain locked while expired."
                             >
                               <Pencil className="h-3.5 w-3.5" />
-                              Edit
+                              Edit details
                             </button>
                           ) : (
-                            <>
+                            <div className="grid grid-cols-2 gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => onOpenUploadCopy(job)}
-                                className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-teal-800 transition-colors hover:bg-white/80 hover:text-teal-950"
+                                className="inline-flex items-center justify-center gap-1 rounded-xl bg-teal-50 px-2 py-2 text-xs font-semibold text-teal-800 ring-1 ring-inset ring-teal-100 transition-all hover:-translate-y-0.5 hover:bg-teal-100 hover:shadow-sm"
                                 title="Upload Applicant Copy or Admit Card to Google Drive"
                               >
                                 <FileUp className="h-3.5 w-3.5" />
@@ -872,33 +972,39 @@ export function ApplicationsLedger({
                               <button
                                 type="button"
                                 onClick={() => handleOpenEdit(job, 'status')}
-                                className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-white/80 hover:text-teal-800"
+                                className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-700 transition-all hover:-translate-y-0.5 hover:border-teal-300 hover:text-teal-800 hover:shadow-sm"
                                 title="Edit job details (salary, grade, dates), status, payment, User ID & password"
                               >
                                 <KeyRound className="h-3.5 w-3.5" />
                                 Update
                               </button>
-                            </>
+                            </div>
                           )}
-                          {safeApplyUrl && (
-                            <a
-                              href={safeApplyUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="rounded p-1.5 text-slate-500 transition-colors hover:bg-white/80 hover:text-slate-900"
-                              title="Open application portal"
+                          <div className="flex items-center gap-1.5">
+                            {safeApplyUrl ? (
+                              <a
+                                href={safeApplyUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                                title="Open application portal"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                Portal
+                              </a>
+                            ) : (
+                              <span className="flex-1" />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onRequestDelete(job)}
+                              className="inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-400 transition-colors hover:bg-red-50 hover:text-red-700"
+                              title="Delete row from Google Sheet"
                             >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onRequestDelete(job)}
-                            className="rounded p-1.5 text-slate-400 transition-colors hover:bg-red-100/70 hover:text-red-700"
-                            title="Delete row from Google Sheet"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </button>
+                          </div>
                         </div>
                       </td>
                     </tr>
@@ -910,6 +1016,253 @@ export function ApplicationsLedger({
         </div>
       )}
 
+      {/* Full-details preview popup */}
+      {previewJob && (() => {
+        const pj = previewJob;
+        const pjStatus = getEffectiveStatus(pj);
+        const pjLinks = parseDriveLinksFromNotes(pj.notes);
+        const pjDeadline = getDeadlineInfo(pj.endDate);
+        const appliedMs = parseAppliedTimestampMs(pj.appliedAt);
+        const isPaid = pj.paymentStatus === 'Paid' || pjStatus === 'Paid & Confirmed' || pjStatus === 'Admit Card Ready';
+        const isApplied = appliedMs !== null || isPaid || pjStatus === 'Applied - Payment Pending';
+        const [cDate, cTime] = formatScheduleDisplay(pj.endDate).split(' · ');
+        const steps: Array<{ label: string; sub: string; done: boolean; bar: string }> = [
+          {
+            label: 'Applied',
+            sub: appliedMs === null ? (isApplied ? 'Time not set' : 'Not yet') : `${new Date(appliedMs).toLocaleString('en-GB', BST_STAMP_FORMAT)}`,
+            done: isApplied,
+            bar: 'bg-teal-600',
+          },
+          {
+            label: 'Payment',
+            sub: isPaid ? 'Paid' : pj.paymentStatus || 'Unpaid',
+            done: isPaid,
+            bar: 'bg-emerald-500',
+          },
+          {
+            label: pjDeadline?.expired ? 'Closed' : 'Closes',
+            sub: `${cDate || '—'}${cTime ? `, ${cTime}` : ''}`,
+            done: Boolean(pjDeadline?.expired),
+            bar: 'bg-slate-500',
+          },
+          {
+            label: 'Admit card',
+            sub: pjStatus === 'Admit Card Ready' ? 'Ready' : 'Waiting',
+            done: pjStatus === 'Admit Card Ready',
+            bar: 'bg-indigo-500',
+          },
+        ];
+        const infoRows: Array<[string, string]> = [
+          ['Age limit', pj.ageLimit],
+          ['Application fee', pj.applicationFee],
+          ['Opens', formatScheduleDisplay(pj.startDate)],
+          ['Closes', formatScheduleDisplay(pj.endDate)],
+          ['Circular ref', pj.circularRef],
+          ['Payment', `${pj.paymentStatus}${pj.paymentRef ? ` · ${pj.paymentRef}` : ''}`],
+        ];
+        return (
+          <div
+            className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setPreviewJob(null)}
+          >
+            <div
+              className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/25"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="relative border-b border-teal-100 bg-gradient-to-br from-teal-50 via-white to-indigo-50/60 px-6 pb-4 pt-5">
+                <button
+                  type="button"
+                  onClick={() => setPreviewJob(null)}
+                  className="absolute right-4 top-4 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white hover:text-slate-700 hover:shadow-sm"
+                  aria-label="Close preview"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+                <div className="flex flex-wrap items-center gap-2 pr-10">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${statusPill(pjStatus).pill}`}
+                  >
+                    <span className={`h-1.5 w-1.5 rounded-full ${statusPill(pjStatus).dot}`} />
+                    {pjStatus}
+                  </span>
+                  {pjDeadline && (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${
+                        pjDeadline.expired
+                          ? 'bg-red-50 text-red-700 ring-red-200'
+                          : pjDeadline.urgent
+                            ? 'bg-amber-50 text-amber-800 ring-amber-200'
+                            : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                      }`}
+                    >
+                      <Clock className="h-3 w-3" />
+                      {pjDeadline.label}
+                    </span>
+                  )}
+                </div>
+                <h3 className="mt-2.5 text-2xl font-extrabold leading-snug text-slate-900">{pj.postName || 'Untitled post'}</h3>
+                <p className="mt-1 flex items-start gap-1.5 text-sm text-slate-600">
+                  <Building2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-600" />
+                  <span>
+                    {pj.organization || 'Organization not set'}
+                    {pj.circularRef ? ` · ${pj.circularRef}` : ''}
+                  </span>
+                </p>
+              </div>
+
+              <div className="grid shrink-0 grid-cols-2 gap-x-3 gap-y-3 border-b border-slate-200 px-6 py-4 sm:grid-cols-4">
+                {steps.map((s) => (
+                  <div key={s.label}>
+                    <div className={`h-1.5 rounded-full ${s.done ? s.bar : 'bg-slate-200'}`} />
+                    <p className={`mt-2 flex items-center gap-1 text-xs font-bold ${s.done ? 'text-slate-900' : 'text-slate-400'}`}>
+                      {s.done ? <Check className="h-3 w-3 text-teal-600" /> : <span className="h-2 w-2 rounded-full border border-slate-300" />}
+                      {s.label}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">{s.sub}</p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2 px-6 pt-4">
+                {([
+                  ['overview', 'Overview'],
+                  ['eligibility', 'Eligibility'],
+                  ['login', 'Login info'],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setPreviewTab(key)}
+                    className={`rounded-xl px-4 py-2 text-sm font-semibold transition-all ${
+                      previewTab === key
+                        ? 'bg-gradient-to-r from-teal-600 to-teal-500 text-white shadow-md shadow-teal-600/25'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="min-h-[220px] flex-1 overflow-y-auto px-6 py-4">
+                {previewTab === 'overview' && (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      {([
+                        ['Grade', pj.grade],
+                        ['Salary', pj.salary],
+                        ['Vacancies', pj.vacancies],
+                      ] as const).map(([label, value]) => (
+                        <div key={label} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{label}</p>
+                          <p className="mt-1 break-words text-lg font-extrabold text-slate-900">{value?.trim() || '—'}</p>
+                        </div>
+                      ))}
+                    </div>
+                    <dl className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white px-4 shadow-sm">
+                      {infoRows.map(([label, value]) => (
+                        <div key={label} className="flex flex-wrap items-baseline gap-x-3 py-2.5 text-sm">
+                          <dt className="w-32 shrink-0 font-bold text-slate-800">{label}</dt>
+                          <dd className="min-w-0 break-words text-slate-600">{value?.trim() || '—'}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                )}
+
+                {previewTab === 'eligibility' && (
+                  <p className="whitespace-pre-wrap rounded-2xl border border-slate-200 border-l-4 border-l-teal-400 bg-white px-5 py-4 text-sm leading-relaxed text-slate-700 shadow-sm">
+                    {pj.qualifications?.trim() || 'No qualification details saved for this post.'}
+                  </p>
+                )}
+
+                {previewTab === 'login' && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">User ID</p>
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <p className="font-mono text-base font-bold text-slate-900">{pj.userId || '—'}</p>
+                        {pj.userId && (
+                          <button type="button" onClick={() => copyValue(`${pj.id}-uid`, pj.userId)} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="Copy User ID">
+                            {copiedKey === `${pj.id}-uid` ? <Check className="h-4 w-4 text-green-700" /> : <Copy className="h-4 w-4" />}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Password / Key</p>
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <p className="font-mono text-base font-bold text-slate-900">
+                          {pj.password ? (revealedIds[pj.id] ? pj.password : '••••••••') : '—'}
+                        </p>
+                        {pj.password && (
+                          <span className="flex items-center gap-0.5">
+                            <button type="button" onClick={() => toggleReveal(pj.id)} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="Show / hide">
+                              {revealedIds[pj.id] ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            </button>
+                            <button type="button" onClick={() => copyValue(`${pj.id}-pw`, pj.password)} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="Copy password">
+                              {copiedKey === `${pj.id}-pw` ? <Check className="h-4 w-4 text-green-700" /> : <Copy className="h-4 w-4" />}
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {!pj.userId && !pj.password && (
+                      <p className="text-xs text-slate-500 sm:col-span-2">No User ID or password saved yet — use Update after you apply / pay.</p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-6 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {pjLinks.map((lnk) => (
+                    <a
+                      key={lnk.url}
+                      href={lnk.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 transition-all hover:-translate-y-0.5 hover:bg-teal-100"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {lnk.label}
+                    </a>
+                  ))}
+                  {isSafeHttpUrl(pj.applyUrl) && (
+                    <a
+                      href={pj.applyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 transition-all hover:-translate-y-0.5 hover:bg-indigo-100"
+                    >
+                      Application portal
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+                <div className="ml-auto flex items-center gap-3">
+                  {pj.updatedAt && <span className="text-[11px] text-slate-500">Updated: {pj.updatedAt}</span>}
+                  {!isLockedExpired(pj) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewJob(null);
+                        handleOpenEdit(pj, 'status');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white"
+                    >
+                      Update
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Update Job Details, Status & Admit-Card Key Modal */}
       {editingJob && (
         <div
@@ -919,22 +1272,28 @@ export function ApplicationsLedger({
         >
           <form
             onSubmit={handleSaveEdit}
-            className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-lg border border-slate-200 bg-white shadow-xl"
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/20"
           >
+            <div className="h-1 w-full shrink-0 bg-gradient-to-r from-teal-500 via-emerald-400 to-indigo-500" />
             {/* Header */}
-            <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4 shrink-0">
-              <div className="min-w-0">
-                <h3 className="truncate text-base font-semibold text-slate-900">
-                  {editingJob.postName || 'Edit application'}
-                </h3>
-                <p className="truncate text-xs text-slate-500">
-                  {editingJob.organization || 'Update job details, payment status, and admit-card credentials'}
-                </p>
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 bg-gradient-to-br from-teal-50/80 via-white to-indigo-50/60 px-6 py-4 shrink-0">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-600 to-indigo-500 text-white shadow-lg shadow-teal-600/30">
+                  <Pencil className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="truncate text-base font-bold text-slate-900">
+                    {editingJob.postName || 'Edit application'}
+                  </h3>
+                  <p className="truncate text-xs text-slate-500">
+                    {editingJob.organization || 'Update job details, payment status, and admit-card credentials'}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingJob(null)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white hover:text-slate-700 hover:shadow-sm"
                 aria-label="Close modal"
               >
                 <X className="h-4 w-4" />
@@ -946,10 +1305,10 @@ export function ApplicationsLedger({
               <button
                 type="button"
                 onClick={() => setEditTab('status')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
                   editTab === 'status'
-                    ? 'bg-white text-teal-800 shadow-xs ring-1 ring-slate-200'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-teal-600 to-teal-500 text-white shadow-md shadow-teal-600/25'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
                 }`}
               >
                 <KeyRound className="h-3.5 w-3.5" />
@@ -959,10 +1318,10 @@ export function ApplicationsLedger({
               <button
                 type="button"
                 onClick={() => setEditTab('details')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
                   editTab === 'details'
-                    ? 'bg-white text-teal-800 shadow-xs ring-1 ring-slate-200'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-teal-600 to-teal-500 text-white shadow-md shadow-teal-600/25'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
                 }`}
               >
                 <Pencil className="h-3.5 w-3.5" />
@@ -987,13 +1346,13 @@ export function ApplicationsLedger({
                   ) : (
                     <>
                       <label className="block sm:col-span-2">
-                        <span className="mb-1 block text-xs font-medium text-slate-700">
+                        <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                           Application Status
                         </span>
                         <select
                           value={editingJob.status}
                           onChange={(e) => handleStatusChange(e.target.value as ApplicationStatus)}
-                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                          className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                         >
                           {APPLICATION_STATUSES.map((s) => {
                             const keptCurrent = editingOriginal?.status === s;
@@ -1083,7 +1442,7 @@ export function ApplicationsLedger({
                             </div>
                           ) : (
                             <label className="block sm:col-span-2">
-                              <span className="mb-1 block text-xs font-medium text-slate-700">
+                              <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                                 Payment Status
                               </span>
                               <select
@@ -1094,7 +1453,7 @@ export function ApplicationsLedger({
                                     paymentStatus: e.target.value as PaymentStatus,
                                   })
                                 }
-                                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                               >
                                 {PAYMENT_STATUSES.map((s) => (
                                   <option key={s} value={s}>
@@ -1106,8 +1465,8 @@ export function ApplicationsLedger({
                           )}
 
                           <label className="block sm:col-span-2">
-                            <span className="mb-1 block text-xs font-medium text-slate-700">
-                              Applied Timestamp (from Unpaid PDF — starts 72h timer)
+                            <span className="mb-1.5 block text-xs font-semibold text-slate-700">
+                              Applied Timestamp (= PDF &ldquo;pay within&rdquo; time minus 72h)
                             </span>
                             <input
                               type="text"
@@ -1115,8 +1474,15 @@ export function ApplicationsLedger({
                               onChange={(e) =>
                                 setEditingJob({ ...editingJob, appliedAt: e.target.value })
                               }
-                              placeholder="e.g. 2026-12-26 15:22:30 (BST) or auto-filled from Unpaid PDF"
-                              className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                              placeholder="e.g. 2026-12-23 15:09:48 (BST) or auto-filled from Unpaid PDF"
+                              className={`w-full rounded-xl border-2 px-3 py-2 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
+                                saveTried &&
+                                editingJob.status === 'Applied - Payment Pending' &&
+                                editingJob.userId.trim() &&
+                                !editingJob.appliedAt.trim()
+                                  ? 'border-red-500 bg-red-50/40 focus:border-red-600 focus:ring-red-600/15'
+                                  : 'border-slate-200 focus:border-teal-500 focus:ring-teal-500/20'
+                              }`}
                             />
                             {editingJob.appliedAt.trim() ? (
                               (() => {
@@ -1129,31 +1495,43 @@ export function ApplicationsLedger({
                                   );
                                 }
                                 const bstStr = new Date(ms).toLocaleString('en-GB', {
-                                  timeZone: 'Asia/Dhaka',
-                                  day: '2-digit',
-                                  month: 'short',
-                                  year: 'numeric',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
+                                  ...BST_STAMP_FORMAT,
                                   second: '2-digit',
-                                  hour12: true,
                                 });
+                                if (ms - Date.now() > 5 * 60 * 1000) {
+                                  return (
+                                    <span className="mt-1 block text-[11px] text-red-700">
+                                      {bstStr} BST is in the future — enter the actual apply time.
+                                    </span>
+                                  );
+                                }
+                                const overdueHours =
+                                  Math.floor((Date.now() - ms) / (60 * 60 * 1000)) - 72;
+                                if (editingJob.status === 'Applied - Payment Pending' && overdueHours >= 0) {
+                                  return (
+                                    <span className="mt-1 block text-[11px] font-medium text-red-700">
+                                      Applied {bstStr} BST — payment time ended {overdueHours}h ago. Already paid? Switch status to Paid &amp; Confirmed and enter the Password / Key.
+                                    </span>
+                                  );
+                                }
                                 return (
                                   <span className="mt-1 block text-[11px] text-emerald-700">
-                                    Parsed as {bstStr} BST — 72h timer runs from this time.
+                                    Parsed as {bstStr} BST — pay by{' '}
+                                    {new Date(ms + 72 * 60 * 60 * 1000).toLocaleString('en-GB', BST_STAMP_FORMAT)} BST
+                                    (this must match the &ldquo;pay within&rdquo; time on the PDF).
                                   </span>
                                 );
                               })()
                             ) : editingJob.status === 'Applied - Payment Pending' &&
                               !hasConfirmedApplicationProof(editingJob) ? (
                               <span className="mt-1 block text-[11px] text-amber-700">
-                                Paste the portal apply time (e.g. 2026-12-26 15:22:30) or upload the Unpaid PDF to start the 72h timer.
+                                Upload the Unpaid PDF, or enter (&ldquo;pay within&rdquo; time on the PDF minus 72h), e.g. 2026-12-23 15:09:48.
                               </span>
                             ) : null}
                           </label>
 
                           <label className="block sm:col-span-2">
-                            <span className="mb-1 block text-xs font-medium text-slate-700">
+                            <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                               Payment Reference / Transaction ID
                             </span>
                             <input
@@ -1163,12 +1541,12 @@ export function ApplicationsLedger({
                                 setEditingJob({ ...editingJob, paymentRef: e.target.value })
                               }
                               placeholder="e.g., TxID or Teletalk SMS confirmation"
-                              className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                              className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                             />
                           </label>
 
                           <label className="block">
-                            <span className="mb-1 block text-xs font-medium text-slate-700">
+                            <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                               User ID (for admit card)
                             </span>
                             <input
@@ -1178,7 +1556,14 @@ export function ApplicationsLedger({
                                 setEditingJob({ ...editingJob, userId: e.target.value })
                               }
                               placeholder="Applicant User ID"
-                              className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                              className={`w-full rounded-xl border-2 px-3 py-2 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
+                                saveTried &&
+                                editingJob.status === 'Applied - Payment Pending' &&
+                                editingJob.appliedAt.trim() &&
+                                !editingJob.userId.trim()
+                                  ? 'border-red-500 bg-red-50/40 focus:border-red-600 focus:ring-red-600/15'
+                                  : 'border-slate-200 focus:border-teal-500 focus:ring-teal-500/20'
+                              }`}
                             />
                           </label>
 
@@ -1195,7 +1580,7 @@ export function ApplicationsLedger({
                               !paidStage && !isNeedsSetup && !editingJob.password.trim();
                             return (
                               <label className="block">
-                                <span className="mb-1 block text-xs font-medium text-slate-700">
+                                <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                                   {isNeedsSetup
                                     ? 'Password / Key (marks Paid if set)'
                                     : paidStage
@@ -1217,12 +1602,12 @@ export function ApplicationsLedger({
                                         ? 'Enter post-payment password'
                                         : 'Issued only after payment'
                                   }
-                                  className={`w-full rounded-md border px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 ${
+                                  className={`w-full rounded-xl border-2 px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 ${
                                     lockPwdInput
                                       ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400'
                                       : missingPwd || earlyPwd
                                         ? 'border-red-400 bg-red-50/40 text-slate-900 focus:border-red-600 focus:ring-red-600/15'
-                                        : 'border-slate-300 bg-white text-slate-900 focus:border-teal-700 focus:ring-teal-700/15'
+                                        : 'border-slate-200 bg-white text-slate-900 focus:border-teal-500 focus:ring-teal-500/20'
                                   }`}
                                 />
                                 {isNeedsSetup && normalizedPwd && (
@@ -1284,7 +1669,7 @@ export function ApplicationsLedger({
                   )}
 
                   <label className="block sm:col-span-2">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Notes / Admit Card Hint
                     </span>
                     <textarea
@@ -1293,14 +1678,14 @@ export function ApplicationsLedger({
                       onChange={(e) =>
                         setEditingJob({ ...editingJob, notes: e.target.value })
                       }
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <label className="block sm:col-span-2">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Job Post Name *
                     </span>
                     <input
@@ -1310,12 +1695,12 @@ export function ApplicationsLedger({
                       onChange={(e) =>
                         setEditingJob({ ...editingJob, postName: e.target.value })
                       }
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
 
                   <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Organization / Ministry
                     </span>
                     <input
@@ -1324,12 +1709,12 @@ export function ApplicationsLedger({
                       onChange={(e) =>
                         setEditingJob({ ...editingJob, organization: e.target.value })
                       }
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
 
                   <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Circular Reference
                     </span>
                     <input
@@ -1338,12 +1723,12 @@ export function ApplicationsLedger({
                       onChange={(e) =>
                         setEditingJob({ ...editingJob, circularRef: e.target.value })
                       }
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
 
                   <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Grade
                     </span>
                     <input
@@ -1353,12 +1738,12 @@ export function ApplicationsLedger({
                         setEditingJob({ ...editingJob, grade: e.target.value })
                       }
                       placeholder="e.g., Grade-9"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
 
                   <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Salary Scale
                     </span>
                     <input
@@ -1368,12 +1753,12 @@ export function ApplicationsLedger({
                         setEditingJob({ ...editingJob, salary: e.target.value })
                       }
                       placeholder="e.g., BDT 22,000 - 53,060"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
 
                   <div className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Application Start (Date &amp; Time · BST)
                     </span>
                     <div className="relative flex items-center">
@@ -1384,7 +1769,7 @@ export function ApplicationsLedger({
                           setEditingJob({ ...editingJob, startDate: e.target.value })
                         }
                         placeholder="YYYY-MM-DD HH:mm"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 pr-9 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                        className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 pr-9 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                       />
                       <input
                         ref={startPickerRef}
@@ -1434,10 +1819,10 @@ export function ApplicationsLedger({
                           setEditingJob({ ...editingJob, endDate: e.target.value })
                         }
                         placeholder="YYYY-MM-DD HH:mm"
-                        className={`w-full rounded-md border px-3 py-2 pr-9 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
+                        className={`w-full rounded-xl border-2 px-3 py-2 pr-9 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
                           editingDeadline?.expired
                             ? 'border-red-500 bg-red-50/70 focus:border-red-600 focus:ring-red-600/15'
-                            : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
+                            : 'border-slate-200 focus:border-teal-500 focus:ring-teal-500/20'
                         }`}
                       />
                       <input
@@ -1478,7 +1863,7 @@ export function ApplicationsLedger({
                   </div>
 
                   <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Vacancies
                     </span>
                     <input
@@ -1488,12 +1873,12 @@ export function ApplicationsLedger({
                         setEditingJob({ ...editingJob, vacancies: e.target.value })
                       }
                       placeholder="e.g., 158"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
 
                   <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Application Fee
                     </span>
                     <input
@@ -1503,12 +1888,12 @@ export function ApplicationsLedger({
                         setEditingJob({ ...editingJob, applicationFee: e.target.value })
                       }
                       placeholder="e.g., BDT 200 + VAT/charge"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
 
                   <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Age Limit
                     </span>
                     <input
@@ -1518,12 +1903,12 @@ export function ApplicationsLedger({
                         setEditingJob({ ...editingJob, ageLimit: e.target.value })
                       }
                       placeholder="e.g., 18-32 years"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
 
                   <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Apply URL
                     </span>
                     <input
@@ -1533,12 +1918,12 @@ export function ApplicationsLedger({
                         setEditingJob({ ...editingJob, applyUrl: e.target.value })
                       }
                       placeholder="https://..."
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
 
                   <label className="block sm:col-span-2">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                    <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Qualifications &amp; Requirements
                     </span>
                     <textarea
@@ -1547,7 +1932,7 @@ export function ApplicationsLedger({
                       onChange={(e) =>
                         setEditingJob({ ...editingJob, qualifications: e.target.value })
                       }
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                     />
                   </label>
                 </div>

@@ -75,21 +75,26 @@ export function ExtensionStudioView({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold tracking-tight text-slate-900">
-          Download Chrome extension (v1.8.5)
-        </h2>
-        <p className="mt-1 text-sm text-slate-600">
-          A Manifest V3 mini-app with Google Sign-In, auto Sheet creation,
-          background PDF extraction, quick Applicant Copy / Admit Card Google
-          Drive upload, and repeating 72-hour unpaid payment alerts.
-        </p>
+      <div className="flex items-center gap-3">
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-600 to-indigo-500 text-white shadow-lg shadow-teal-600/30">
+          <Download className="h-5 w-5" />
+        </span>
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-slate-900">
+            Download Chrome extension (v1.8.5)
+          </h2>
+          <p className="mt-1 text-sm text-slate-600">
+            A Manifest V3 mini-app with Google Sign-In, auto Sheet creation,
+            background PDF extraction, quick Applicant Copy / Admit Card Google
+            Drive upload, and repeating 72-hour unpaid payment alerts.
+          </p>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left: Config & Install steps */}
         <div className="space-y-6 lg:col-span-7">
-          <section className="rounded-lg border border-slate-200 bg-white p-6">
+          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-lg shadow-slate-900/5 transition-shadow hover:shadow-xl hover:shadow-slate-900/10">
             <h3 className="text-base font-semibold text-slate-900">
               Extension packaging mode
             </h3>
@@ -103,10 +108,10 @@ export function ExtensionStudioView({
               <button
                 type="button"
                 onClick={() => setLockToMySheet(false)}
-                className={`rounded-md border p-3.5 text-left transition-colors ${
+                className={`rounded-xl border-2 p-4 text-left transition-all hover:-translate-y-0.5 ${
                   !lockToMySheet
-                    ? 'border-teal-700 bg-teal-50/50'
-                    : 'border-slate-200 bg-white hover:border-slate-300'
+                    ? 'border-teal-600 bg-gradient-to-br from-teal-50 to-indigo-50/60 shadow-lg shadow-teal-600/10'
+                    : 'border-slate-200 bg-white hover:border-teal-300 hover:shadow-md'
                 }`}
               >
                 <p className="text-sm font-semibold text-slate-900">
@@ -121,10 +126,10 @@ export function ExtensionStudioView({
               <button
                 type="button"
                 onClick={() => setLockToMySheet(true)}
-                className={`rounded-md border p-3.5 text-left transition-colors ${
+                className={`rounded-xl border-2 p-4 text-left transition-all hover:-translate-y-0.5 ${
                   lockToMySheet
-                    ? 'border-teal-700 bg-teal-50/50'
-                    : 'border-slate-200 bg-white hover:border-slate-300'
+                    ? 'border-teal-600 bg-gradient-to-br from-teal-50 to-indigo-50/60 shadow-lg shadow-teal-600/10'
+                    : 'border-slate-200 bg-white hover:border-teal-300 hover:shadow-md'
                 }`}
               >
                 <p className="text-sm font-semibold text-slate-900">
@@ -189,7 +194,7 @@ export function ExtensionStudioView({
                 value={chromeExtClientId}
                 onChange={(e) => setChromeExtClientId(e.target.value)}
                 placeholder="Leave blank to use one-click Web App Connect (recommended)"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                className="w-full rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
               />
             </label>
 
@@ -204,7 +209,7 @@ export function ExtensionStudioView({
                 type="button"
                 disabled={downloading}
                 onClick={handleDownload}
-                className="inline-flex items-center gap-2 rounded-md bg-teal-700 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-teal-600 to-teal-500 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-teal-600/30 transition-all hover:-translate-y-0.5 hover:shadow-xl hover:shadow-teal-600/40 disabled:opacity-60 whitespace-nowrap"
               >
                 <Download className="h-4 w-4" />
                 {downloading
@@ -220,7 +225,7 @@ export function ExtensionStudioView({
             </div>
           </section>
 
-          <section className="rounded-lg border border-slate-200 bg-white p-6">
+          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-lg shadow-slate-900/5 transition-shadow hover:shadow-xl hover:shadow-slate-900/10">
             <h3 className="text-base font-semibold text-slate-900">
               How repeating 72-hour alerts work
             </h3>
@@ -257,25 +262,25 @@ export function ExtensionStudioView({
             </p>
           </section>
 
-          <section className="rounded-lg border border-slate-200 bg-white p-6">
+          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-lg shadow-slate-900/5 transition-shadow hover:shadow-xl hover:shadow-slate-900/10">
             <h3 className="text-base font-semibold text-slate-900">
               How to install in Chrome
             </h3>
             <ol className="mt-4 space-y-3 text-sm text-slate-700">
               <li className="flex gap-3">
-                <span className="font-mono text-xs font-semibold text-teal-800 pt-0.5">01</span>
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-indigo-500 font-mono text-[10px] font-bold text-white shadow-md shadow-teal-600/25">01</span>
                 <span>Unzip <span className="font-mono text-xs text-slate-900">jobvault-chrome-extension.zip</span> into a permanent folder.</span>
               </li>
               <li className="flex gap-3">
-                <span className="font-mono text-xs font-semibold text-teal-800 pt-0.5">02</span>
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-indigo-500 font-mono text-[10px] font-bold text-white shadow-md shadow-teal-600/25">02</span>
                 <span>Open Chrome and visit <span className="font-mono text-xs text-slate-900">chrome://extensions</span>.</span>
               </li>
               <li className="flex gap-3">
-                <span className="font-mono text-xs font-semibold text-teal-800 pt-0.5">03</span>
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-indigo-500 font-mono text-[10px] font-bold text-white shadow-md shadow-teal-600/25">03</span>
                 <span>Toggle on <strong className="font-semibold text-slate-900">Developer mode</strong> and click <strong className="font-semibold text-slate-900">Load unpacked</strong>.</span>
               </li>
               <li className="flex gap-3">
-                <span className="font-mono text-xs font-semibold text-teal-800 pt-0.5">04</span>
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-indigo-500 font-mono text-[10px] font-bold text-white shadow-md shadow-teal-600/25">04</span>
                 <span>Open the pinned JobVault icon and click <strong>Sign in with Google</strong> — it opens this app, where you click <strong>Connect Extension</strong> once to finish!</span>
               </li>
             </ol>
@@ -284,7 +289,7 @@ export function ExtensionStudioView({
 
         {/* Right: Interactive Popup Preview (matches v1.4) */}
         <div className="lg:col-span-5">
-          <div className="rounded-lg border border-slate-200 bg-slate-100 p-5">
+          <div className="rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-100 via-teal-50/60 to-indigo-50/70 p-5 shadow-lg shadow-slate-900/5">
             <div className="mb-3 flex items-center justify-between">
               <p className="text-xs font-medium text-slate-600">
                 Extension mini-app preview (v1.8.5)
@@ -292,11 +297,11 @@ export function ExtensionStudioView({
               <span className="font-mono text-[11px] text-slate-500">400 px</span>
             </div>
 
-            <div className="mx-auto w-full max-w-[388px] overflow-hidden rounded-xl border border-slate-200 bg-slate-50 shadow-sm">
+            <div className="mx-auto w-full max-w-[388px] overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 shadow-2xl shadow-slate-900/15 ring-4 ring-white/70">
               {/* Sticky Brand Header */}
               <div className="flex items-center justify-between border-b border-slate-200 bg-white px-3.5 py-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-700 to-teal-600 text-white shadow-xs">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-indigo-500 text-white shadow-md shadow-teal-600/30">
                     <FileSpreadsheet className="h-4 w-4" />
                   </div>
                   <div className="min-w-0">
@@ -377,8 +382,8 @@ export function ExtensionStudioView({
                       onClick={() => setPreviewTab(tab)}
                       className={`inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1.5 font-medium transition-all whitespace-nowrap ${
                         previewTab === tab
-                          ? 'bg-white text-teal-800 shadow-xs'
-                          : 'text-slate-500 hover:text-slate-800'
+                          ? 'bg-gradient-to-r from-teal-600 to-teal-500 text-white shadow-md shadow-teal-600/25'
+                          : 'text-slate-500 hover:bg-white hover:text-slate-800'
                       }`}
                     >
                       <Icon className="h-3 w-3 shrink-0" />
@@ -451,7 +456,7 @@ export function ExtensionStudioView({
                       </p>
                     </div>
 
-                    <div className="rounded-lg bg-gradient-to-r from-teal-700 to-teal-600 px-3 py-2.5 text-center text-[12px] font-semibold text-white shadow-xs">
+                    <div className="rounded-lg bg-gradient-to-r from-teal-600 to-teal-500 px-3 py-2.5 text-center text-[12px] font-semibold text-white shadow-xs">
                       Extract Circular Details
                     </div>
 
@@ -474,7 +479,7 @@ export function ExtensionStudioView({
                       HSC, Graduation, Masters, Quota, and Skills on any open
                       application form.
                     </p>
-                    <div className="rounded-lg bg-gradient-to-r from-teal-700 to-teal-600 px-3 py-2 text-center font-semibold text-white">
+                    <div className="rounded-lg bg-gradient-to-r from-teal-600 to-teal-500 px-3 py-2 text-center font-semibold text-white">
                       Autofill Active Portal Form
                     </div>
                   </div>
