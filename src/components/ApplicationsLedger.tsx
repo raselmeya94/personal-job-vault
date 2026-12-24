@@ -41,6 +41,7 @@ import {
   isLockedExpired,
   isPaidOrBeyondStage,
   normalizePasswordValue,
+  parseAppliedTimestampMs,
   parseScheduleDateTime,
   validateJobCrossCheck,
 } from '../lib/deadlines';
@@ -1114,15 +1115,41 @@ export function ApplicationsLedger({
                               onChange={(e) =>
                                 setEditingJob({ ...editingJob, appliedAt: e.target.value })
                               }
-                              placeholder="Auto-filled from Unpaid PDF (or enter manually)"
+                              placeholder="e.g. 2026-12-26 15:22:30 (BST) or auto-filled from Unpaid PDF"
                               className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                             />
-                            {editingJob.status === 'Applied - Payment Pending' &&
-                              !hasConfirmedApplicationProof(editingJob) && (
-                                <span className="mt-1 block text-[11px] text-amber-700">
-                                  72h countdown stays paused until you upload the Unpaid PDF or add your User ID.
-                                </span>
-                              )}
+                            {editingJob.appliedAt.trim() ? (
+                              (() => {
+                                const ms = parseAppliedTimestampMs(editingJob.appliedAt);
+                                if (ms === null) {
+                                  return (
+                                    <span className="mt-1 block text-[11px] text-red-700">
+                                      Invalid date/time format — use YYYY-MM-DD HH:mm:ss (BST).
+                                    </span>
+                                  );
+                                }
+                                const bstStr = new Date(ms).toLocaleString('en-GB', {
+                                  timeZone: 'Asia/Dhaka',
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  second: '2-digit',
+                                  hour12: true,
+                                });
+                                return (
+                                  <span className="mt-1 block text-[11px] text-emerald-700">
+                                    Parsed as {bstStr} BST — 72h timer runs from this time.
+                                  </span>
+                                );
+                              })()
+                            ) : editingJob.status === 'Applied - Payment Pending' &&
+                              !hasConfirmedApplicationProof(editingJob) ? (
+                              <span className="mt-1 block text-[11px] text-amber-700">
+                                Paste the portal apply time (e.g. 2026-12-26 15:22:30) or upload the Unpaid PDF to start the 72h timer.
+                              </span>
+                            ) : null}
                           </label>
 
                           <label className="block sm:col-span-2">

@@ -365,10 +365,46 @@ export function hasConfirmedApplicationProof(
   job: Pick<JobRecord, 'notes' | 'userId'>
 ): boolean {
   const hasUid = Boolean((job.userId || '').trim());
-  const hasDoc = /Applicant Copy|Fee Deadline|Application Document|drive\.google\.com/i.test(
-    job.notes || ''
+  const hasUploadedDoc = parseDriveLinksFromNotes(job.notes || '').some(
+    (link) => link.kind !== 'folder'
   );
-  return hasUid || hasDoc;
+  return hasUid || hasUploadedDoc;
+}
+
+/**
+ * Parses an Applied Timestamp safely:
+ * - Full ISO strings with Z or ±HH:MM offset use standard Date.parse.
+ * - Bare dates/times like "2026-12-26 15:22:30" are parsed strictly as BST (UTC+6).
+ */
+export function parseAppliedTimestampMs(raw: string): number | null {
+  const cleaned = (raw || '').trim();
+  if (!cleaned) return null;
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(cleaned)) {
+    const ms = new Date(cleaned).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  const bstParsed = parseScheduleDateTime(cleaned);
+  if (bstParsed) return bstParsed.ms;
+  const fallback = new Date(cleaned).getTime();
+  return Number.isNaN(fallback) ? null : fallback;
+}
+
+export function isLikelyAutoStampedAppliedAt(
+  job: Pick<JobRecord, 'appliedAt' | 'updatedAt'> & Partial<Pick<JobRecord, 'notes' | 'userId'>>
+): boolean {
+  if (!job.appliedAt.trim()) return false;
+  if (
+    job.notes !== undefined &&
+    job.userId !== undefined &&
+    hasConfirmedApplicationProof({ notes: job.notes, userId: job.userId })
+  ) {
+    return false;
+  }
+  const appliedMs = parseAppliedTimestampMs(job.appliedAt);
+  const updatedMs = parseAppliedTimestampMs(job.updatedAt);
+  if (appliedMs === null || updatedMs === null) return false;
+  // Pre-fix rows stamped appliedAt === updatedAt at the exact moment of scraping/saving
+  return Math.abs(appliedMs - updatedMs) <= 5000;
 }
 
 export function getPaymentWindowInfo(
@@ -395,19 +431,16 @@ export function getPaymentWindowInfo(
 
   if (!needsPaymentCountdown) return null;
 
-  // Never show a fake timer on jobs scraped without an Unpaid PDF or User ID
-  if (
-    job.notes !== undefined &&
-    job.userId !== undefined &&
-    !hasConfirmedApplicationProof({ notes: job.notes, userId: job.userId })
-  ) {
+  const anchorStr = job.appliedAt.trim();
+  if (!anchorStr) return null;
+
+  // Ignore old pre-fix rows where appliedAt was auto-stamped at scrape time with no PDF/User ID
+  if (isLikelyAutoStampedAppliedAt(job)) {
     return null;
   }
 
-  const anchorStr = job.appliedAt.trim();
-  if (!anchorStr) return null;
-  const anchorMs = new Date(anchorStr).getTime();
-  if (Number.isNaN(anchorMs)) return null;
+  const anchorMs = parseAppliedTimestampMs(anchorStr);
+  if (anchorMs === null) return null;
 
   const deadlineMs = anchorMs + PAYMENT_WINDOW_HOURS * 60 * 60 * 1000;
   const diffMs = deadlineMs - nowMs;
@@ -901,7 +934,8 @@ export function validateJobCrossCheck(
     target.status === 'Admit Card Ready' ||
     target.status === 'Exam Done';
   const hasDriveDoc =
-    Boolean(opts?.extractedDoc) || /Applicant Copy|Admit Card|drive\.google\.com/i.test(target.notes || '');
+    Boolean(opts?.extractedDoc) ||
+    parseDriveLinksFromNotes(target.notes || '').some((link) => link.kind !== 'folder');
 
   if (isAppliedStage && !uid) {
     warnings.push(

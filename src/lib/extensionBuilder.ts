@@ -1288,11 +1288,25 @@ function evaluateRowAlert(row, nowMs) {
   ) {
     const userId = String(row[16] || '').trim();
     const notes = String(row[18] || '');
-    const hasProof = Boolean(userId) || /Applicant Copy|Fee Deadline|Application Document|drive\.google\.com/i.test(notes);
-    const anchorStr = hasProof ? appliedAt : '';
-    if (anchorStr) {
-      const anchorMs = new Date(anchorStr).getTime();
-      if (!Number.isNaN(anchorMs)) {
+    const hasProof =
+      Boolean(userId) ||
+      /^(?:Applicant Copy \\((?:Unpaid|Paid)\\)|Application Document|Admit Card):\\s*https:\\/\\/drive\\.google\\.com\\//im.test(notes);
+    if (appliedAt) {
+      const parseApplied = (raw) => {
+        const s = String(raw || '').trim();
+        if (!s) return NaN;
+        if (/(?:Z|[+-]\\d{2}:?\\d{2})$/i.test(s)) return new Date(s).getTime();
+        const m = /^(\\d{4})-(\\d{2})-(\\d{2})(?:[T\\s]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?$/.exec(s);
+        if (m) {
+          const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0)) - 6 * 3600000;
+          return ms;
+        }
+        return new Date(s).getTime();
+      };
+      const anchorMs = parseApplied(appliedAt);
+      const updMs = parseApplied(updatedAt);
+      const likelyAutoStamp = !hasProof && !Number.isNaN(anchorMs) && !Number.isNaN(updMs) && Math.abs(anchorMs - updMs) <= 5000;
+      if (!likelyAutoStamp && !Number.isNaN(anchorMs)) {
         const diffMs = anchorMs + PAYMENT_WINDOW_HOURS * 3600000 - nowMs;
         if (diffMs <= 0) {
           return {
@@ -2325,10 +2339,24 @@ function getPaymentCountdown(row) {
   if (status !== 'Applied - Payment Pending' && pay !== 'Pending' && !appliedAt) return null;
   const userId = String(row[16] || '').trim();
   const notes = String(row[18] || '');
-  const hasProof = Boolean(userId) || /Applicant Copy|Fee Deadline|Application Document|drive\.google\.com/i.test(notes);
-  if (!hasProof || !appliedAt) return null;
-  const anchor = new Date(appliedAt).getTime();
-  if (Number.isNaN(anchor)) return null;
+  const hasProof =
+    Boolean(userId) ||
+    /^(?:Applicant Copy \\((?:Unpaid|Paid)\\)|Application Document|Admit Card):\\s*https:\\/\\/drive\\.google\\.com\\//im.test(notes);
+  if (!appliedAt) return null;
+  const parseApplied = (raw) => {
+    const s = String(raw || '').trim();
+    if (!s) return NaN;
+    if (/(?:Z|[+-]\\d{2}:?\\d{2})$/i.test(s)) return new Date(s).getTime();
+    const m = /^(\\d{4})-(\\d{2})-(\\d{2})(?:[T\\s]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?$/.exec(s);
+    if (m) {
+      return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0)) - 6 * 3600000;
+    }
+    return new Date(s).getTime();
+  };
+  const anchor = parseApplied(appliedAt);
+  const upd = parseApplied(updatedAt);
+  const likelyAutoStamp = !hasProof && !Number.isNaN(anchor) && !Number.isNaN(upd) && Math.abs(anchor - upd) <= 5000;
+  if (likelyAutoStamp || Number.isNaN(anchor)) return null;
   const diffMs = anchor + PAYMENT_WINDOW_HOURS * 3600000 - Date.now();
   if (diffMs <= 0) return { label: '72h limit expired — check portal!', critical: true };
   const h = Math.floor(diffMs / 3600000);
