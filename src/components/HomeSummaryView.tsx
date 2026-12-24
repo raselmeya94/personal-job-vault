@@ -15,6 +15,7 @@ import type { AutofillProfile, JobRecord, SheetMetadata } from '../types';
 import type { LedgerFilterKey } from './ApplicationsLedger';
 import {
   collectUrgentAlerts,
+  formatScheduleDisplay,
   getDeadlineInfo,
   getEffectiveStatus,
   getPaymentWindowInfo,
@@ -506,7 +507,7 @@ export function HomeSummaryView({
                             ·
                           </span>
                           <span className="font-mono text-slate-500 font-tabular">
-                            Ends {job.endDate}
+                            Ends {formatScheduleDisplay(job.endDate)}
                           </span>
                         </>
                       )}

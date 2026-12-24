@@ -488,17 +488,45 @@ export default function App() {
       (j) => j.id === updated.id && j.rowNumber === updated.rowNumber
     );
     if (existing && isLockedExpired(existing)) {
-      showFeedback(
-        'This application expired before applying, so status and payment updates are locked.',
-        'error'
-      );
-      return;
+      const statusOrPayChanged =
+        updated.status !== existing.status ||
+        updated.paymentStatus !== existing.paymentStatus ||
+        updated.appliedAt.trim() !== existing.appliedAt.trim() ||
+        updated.paymentRef.trim() !== existing.paymentRef.trim() ||
+        updated.userId.trim() !== existing.userId.trim() ||
+        updated.password.trim() !== existing.password.trim();
+      if (statusOrPayChanged) {
+        showFeedback(
+          'This application expired before applying, so status and payment updates are locked. You can still fix job details like salary, grade, or deadline.',
+          'error'
+        );
+        return;
+      }
     }
+
+    const summaryParts: string[] = [];
+    if (existing) {
+      if (updated.postName !== existing.postName) summaryParts.push(`Post: ${updated.postName}`);
+      if (updated.grade !== existing.grade) summaryParts.push(`Grade: ${updated.grade || '—'}`);
+      if (updated.salary !== existing.salary) summaryParts.push(`Salary: ${updated.salary || '—'}`);
+      if (updated.vacancies !== existing.vacancies) summaryParts.push(`Vacancies: ${updated.vacancies || '—'}`);
+      if (updated.startDate !== existing.startDate) summaryParts.push(`Start: ${updated.startDate || '—'}`);
+      if (updated.endDate !== existing.endDate) summaryParts.push(`Deadline: ${updated.endDate || '—'}`);
+      if (updated.applicationFee !== existing.applicationFee) summaryParts.push(`Fee: ${updated.applicationFee || '—'}`);
+      if (updated.status !== existing.status) summaryParts.push(`Status: ${updated.status}`);
+      if (updated.paymentStatus !== existing.paymentStatus) summaryParts.push(`Payment: ${updated.paymentStatus}`);
+      if (updated.userId !== existing.userId && updated.userId) summaryParts.push(`User ID: ${updated.userId}`);
+    }
+    const detailsText =
+      summaryParts.length > 0
+        ? summaryParts.slice(0, 5).join(', ') + (summaryParts.length > 5 ? ', …' : '')
+        : `Status: ${updated.status}, Payment: ${updated.paymentStatus}${
+            updated.userId ? `, User ID: ${updated.userId}` : ''
+          }`;
+
     setPendingConfirm({
       title: 'Update row in Google Sheet?',
-      description: `Update row ${updated.rowNumber} for "${updated.postName}" (Status: ${updated.status}, Payment: ${updated.paymentStatus}${
-        updated.userId ? `, User ID: ${updated.userId}` : ''
-      }) inside "${sheetMeta.title}".`,
+      description: `Update row ${updated.rowNumber} for "${updated.postName}" (${detailsText}) inside "${sheetMeta.title}".`,
       confirmLabel: 'Confirm update',
       tone: 'primary',
       action: async () => {

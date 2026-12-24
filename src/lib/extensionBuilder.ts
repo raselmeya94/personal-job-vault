@@ -68,7 +68,7 @@ function buildManifest(options: ExtensionBuildOptions) {
   const manifest: Record<string, any> = {
     manifest_version: 3,
     name: 'JobVault — Personal Job Tracker',
-    version: '1.7.0',
+    version: '1.8.0',
     description:
       'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, 2-stage background circular extraction, quick Applicant Copy / Admit Card Drive upload with auto stage upgrade, autofill portals, admit-card keys, and 72-hour unpaid payment alerts.',
     permissions: [
@@ -342,8 +342,8 @@ function buildPopupHtml(): string {
               <label>Application Fee <input id="extFee" type="text" /></label>
             </div>
             <div class="two-col">
-              <label>Start Date <input id="extStart" type="text" placeholder="YYYY-MM-DD" /></label>
-              <label>End Date <input id="extEnd" type="text" placeholder="YYYY-MM-DD" /></label>
+              <label>Start (BST) <input id="extStart" type="text" placeholder="YYYY-MM-DD HH:mm" /></label>
+              <label>Deadline (BST) <input id="extEnd" type="text" placeholder="YYYY-MM-DD HH:mm" /></label>
             </div>
             <label>Qualifications <textarea id="extQual" rows="2"></textarea></label>
             <label>Apply URL <input id="extUrl" type="url" /></label>
@@ -1149,6 +1149,60 @@ async function getSilentToken() {
   });
 }
 
+function getDeadlineStatusBst(endDate, nowMs) {
+  const m = /^(\\d{4}-\\d{2}-\\d{2})(?:[T\\s]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?$/.exec(String(endDate || '').trim());
+  if (!m) return null;
+  const parts = m[1].split('-');
+  const ey = Number(parts[0]), em = Number(parts[1]), ed = Number(parts[2]);
+  const endDayMs = Date.UTC(ey, em - 1, ed);
+  const check = new Date(endDayMs);
+  if (check.getUTCFullYear() !== ey || check.getUTCMonth() !== em - 1 || check.getUTCDate() !== ed) {
+    return null;
+  }
+  const hasTime = m[2] !== undefined && m[3] !== undefined;
+  if (hasTime) {
+    const hh = Number(m[2]), mm = Number(m[3]), ss = m[4] !== undefined ? Number(m[4]) : 0;
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return null;
+    const targetMs = endDayMs + (hh * 3600 + mm * 60 + ss) * 1000 - 6 * 3600000;
+    const diffMs = targetMs - nowMs;
+    const h12 = hh % 12 === 0 ? 12 : hh % 12;
+    const timeLabel = h12 + ':' + String(mm).padStart(2, '0') + ' ' + (hh >= 12 ? 'PM' : 'AM');
+    const display = m[1] + ' · ' + timeLabel + ' BST';
+    if (diffMs <= 0) return { expired: true, daysLeft: -1, shortLabel: 'closed', display, hasTime: true, hoursLeft: 0 };
+    const totalMins = Math.ceil(diffMs / 60000);
+    const hoursLeft = Math.floor(totalMins / 60);
+    const minsLeft = totalMins % 60;
+    if (hoursLeft < 1) return { expired: false, daysLeft: 0, shortLabel: totalMins + 'm', display, hasTime: true, hoursLeft };
+    if (hoursLeft < 24) return { expired: false, daysLeft: 0, shortLabel: hoursLeft + 'h' + (minsLeft > 0 ? ' ' + minsLeft + 'm' : ''), display, hasTime: true, hoursLeft };
+    const daysLeft = Math.floor(hoursLeft / 24);
+    const remH = hoursLeft % 24;
+    return { expired: false, daysLeft, shortLabel: daysLeft + 'd' + (remH > 0 ? ' ' + remH + 'h' : ''), display, hasTime: true, hoursLeft };
+  }
+  let todayStr;
+  try {
+    todayStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(nowMs));
+  } catch {
+    todayStr = new Date(nowMs + 6 * 3600000).toISOString().slice(0, 10);
+  }
+  const tm = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(todayStr);
+  if (!tm) return null;
+  const todayDayMs = Date.UTC(Number(tm[1]), Number(tm[2]) - 1, Number(tm[3]));
+  const daysLeft = Math.round((endDayMs - todayDayMs) / 86400000);
+  return {
+    expired: daysLeft < 0,
+    daysLeft,
+    shortLabel: daysLeft === 0 ? 'today' : daysLeft + 'd',
+    display: m[1],
+    hasTime: false,
+    hoursLeft: daysLeft * 24,
+  };
+}
+
 function evaluateRowAlert(row, nowMs) {
   const id = String(row[0] || '');
   const org = String(row[1] || '');
@@ -1201,21 +1255,24 @@ function evaluateRowAlert(row, nowMs) {
     }
   }
 
-  if (status === 'Studying' && /^\\d{4}-\\d{2}-\\d{2}$/.test(endDate)) {
-    const endMs = new Date(endDate + 'T23:59:59').getTime();
-    if (!Number.isNaN(endMs)) {
-      const daysLeft = Math.ceil((endMs - nowMs) / 86400000);
-      if (daysLeft >= 0 && daysLeft <= 3) {
-        return {
-          key: id + ':deadline',
-          kind: 'deadline',
-          severity: daysLeft <= 1 ? 'critical' : 'warning',
-          repeatEveryMs: daysLeft === 0 ? 2 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000,
-          title: (daysLeft === 0 ? 'Closes today: ' : 'Closing in ' + daysLeft + 'd: ') + postName,
-          message: (org ? org + ' — ' : '') + 'Application end date is ' + endDate + '. Apply before it closes.',
-          url: applyUrl,
-        };
-      }
+  if (status === 'Studying' && endDate) {
+    const dl = getDeadlineStatusBst(endDate, nowMs);
+    if (dl && !dl.expired && dl.daysLeft <= 3) {
+      const repeatEveryMs =
+        dl.hasTime && dl.hoursLeft <= 6
+          ? 30 * 60 * 1000
+          : dl.daysLeft === 0
+            ? 2 * 60 * 60 * 1000
+            : 6 * 60 * 60 * 1000;
+      return {
+        key: id + ':deadline',
+        kind: 'deadline',
+        severity: dl.daysLeft <= 1 ? 'critical' : 'warning',
+        repeatEveryMs,
+        title: (dl.shortLabel === 'today' ? 'Closes today: ' : 'Closing in ' + dl.shortLabel + ': ') + postName,
+        message: (org ? org + ' — ' : '') + 'Deadline is ' + dl.display + '. Apply before it closes.',
+        url: applyUrl,
+      };
     }
   }
 
@@ -2208,6 +2265,60 @@ function getPaymentCountdown(row) {
   return { label: h + 'h ' + m + 'm left to pay', critical: h <= 12 };
 }
 
+function getDeadlineStatusBst(endDate, nowMs) {
+  const m = /^(\\d{4}-\\d{2}-\\d{2})(?:[T\\s]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?$/.exec(String(endDate || '').trim());
+  if (!m) return null;
+  const parts = m[1].split('-');
+  const ey = Number(parts[0]), em = Number(parts[1]), ed = Number(parts[2]);
+  const endDayMs = Date.UTC(ey, em - 1, ed);
+  const check = new Date(endDayMs);
+  if (check.getUTCFullYear() !== ey || check.getUTCMonth() !== em - 1 || check.getUTCDate() !== ed) {
+    return null;
+  }
+  const hasTime = m[2] !== undefined && m[3] !== undefined;
+  if (hasTime) {
+    const hh = Number(m[2]), mm = Number(m[3]), ss = m[4] !== undefined ? Number(m[4]) : 0;
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return null;
+    const targetMs = endDayMs + (hh * 3600 + mm * 60 + ss) * 1000 - 6 * 3600000;
+    const diffMs = targetMs - nowMs;
+    const h12 = hh % 12 === 0 ? 12 : hh % 12;
+    const timeLabel = h12 + ':' + String(mm).padStart(2, '0') + ' ' + (hh >= 12 ? 'PM' : 'AM');
+    const display = m[1] + ' · ' + timeLabel + ' BST';
+    if (diffMs <= 0) return { expired: true, daysLeft: -1, shortLabel: 'closed', display, hasTime: true, hoursLeft: 0 };
+    const totalMins = Math.ceil(diffMs / 60000);
+    const hoursLeft = Math.floor(totalMins / 60);
+    const minsLeft = totalMins % 60;
+    if (hoursLeft < 1) return { expired: false, daysLeft: 0, shortLabel: totalMins + 'm', display, hasTime: true, hoursLeft };
+    if (hoursLeft < 24) return { expired: false, daysLeft: 0, shortLabel: hoursLeft + 'h' + (minsLeft > 0 ? ' ' + minsLeft + 'm' : ''), display, hasTime: true, hoursLeft };
+    const daysLeft = Math.floor(hoursLeft / 24);
+    const remH = hoursLeft % 24;
+    return { expired: false, daysLeft, shortLabel: daysLeft + 'd' + (remH > 0 ? ' ' + remH + 'h' : ''), display, hasTime: true, hoursLeft };
+  }
+  let todayStr;
+  try {
+    todayStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(nowMs));
+  } catch {
+    todayStr = new Date(nowMs + 6 * 3600000).toISOString().slice(0, 10);
+  }
+  const tm = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(todayStr);
+  if (!tm) return null;
+  const todayDayMs = Date.UTC(Number(tm[1]), Number(tm[2]) - 1, Number(tm[3]));
+  const daysLeft = Math.round((endDayMs - todayDayMs) / 86400000);
+  return {
+    expired: daysLeft < 0,
+    daysLeft,
+    shortLabel: daysLeft === 0 ? 'today' : daysLeft + 'd',
+    display: m[1],
+    hasTime: false,
+    hoursLeft: daysLeft * 24,
+  };
+}
+
 function updateStatsAndAlerts() {
   let unpaid = 0;
   let keys = 0;
@@ -2224,10 +2335,13 @@ function updateStatsAndAlerts() {
     }
     const status = String(r[13] || 'Studying');
     const endDate = String(r[8] || '').trim();
-    if (status === 'Studying' && /^\\d{4}-\\d{2}-\\d{2}$/.test(endDate)) {
-      const days = Math.ceil((new Date(endDate + 'T23:59:59').getTime() - Date.now()) / 86400000);
-      if (days >= 0 && days <= 3) {
-        urgentItems.push({ text: (r[2] || 'Job') + ' — ' + (days === 0 ? 'closes today!' : 'closes in ' + days + 'd'), critical: days <= 1 });
+    if (status === 'Studying' && endDate) {
+      const dl = getDeadlineStatusBst(endDate, Date.now());
+      if (dl && !dl.expired && dl.daysLeft <= 3) {
+        urgentItems.push({
+          text: (r[2] || 'Job') + ' — ' + (dl.shortLabel === 'today' ? 'closes today!' : 'closes in ' + dl.shortLabel),
+          critical: dl.daysLeft <= 1,
+        });
       }
     }
   }
@@ -3709,7 +3823,7 @@ document.addEventListener('DOMContentLoaded', init);
 
 function buildReadme(options: ExtensionBuildOptions): string {
   const dedicated = (options.chromeExtensionClientId || '').trim();
-  return `# JobVault Chrome Extension (v1.7)
+  return `# JobVault Chrome Extension (v1.8.0)
 
 Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, 2-stage background circular PDF extraction matching the web app, quick Applicant Copy / Admit Card upload into Google Drive (\`JobVault Documents/{Job Title}/\`) with automatic stage upgrade & 72h timer start/stop, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
 

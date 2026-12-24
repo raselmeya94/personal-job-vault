@@ -5,6 +5,7 @@ import {
   Calendar,
   Check,
   CheckCheck,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -27,6 +28,8 @@ import {
   type PaymentStatus,
 } from '../types';
 import { generateJobId } from '../lib/googleSheets';
+import { formatTime12h, parseScheduleDateTime } from '../lib/deadlines';
+import { PdfCanvasViewer } from './PdfCanvasViewer';
 
 export type ExtractInputMode = 'upload' | 'url' | 'text';
 
@@ -126,8 +129,21 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-function isValidIsoDate(val: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
+function isValidIsoDateOrDateTime(val: string): boolean {
+  return parseScheduleDateTime(val) !== null;
+}
+
+function toDatetimeLocalValue(val: string): string {
+  const parsed = parseScheduleDateTime(val);
+  if (!parsed) return '';
+  return `${parsed.date}T${parsed.time || '20:00'}`;
+}
+
+function fromDatetimeLocalValue(val: string): string {
+  const cleaned = val.trim();
+  if (!cleaned) return '';
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(cleaned);
+  return match ? `${match[1]} ${match[2]}` : cleaned;
 }
 
 function isSafeHttpUrl(url: string): boolean {
@@ -665,8 +681,8 @@ export function ExtractCircularView({
   const hasPreviewPane =
     mode !== 'text' && (Boolean(previewUrl) || previewLoading || Boolean(previewError));
   const isImagePreview = previewMime.startsWith('image/');
-  const startDateNeedsCheck = hasExtracted && !isValidIsoDate(draft.startDate);
-  const endDateNeedsCheck = hasExtracted && !isValidIsoDate(draft.endDate);
+  const startDateNeedsCheck = hasExtracted && !isValidIsoDateOrDateTime(draft.startDate);
+  const endDateNeedsCheck = hasExtracted && !isValidIsoDateOrDateTime(draft.endDate);
   const safeExternalPdfUrl = isSafeHttpUrl(pdfUrl.trim()) ? pdfUrl.trim() : null;
 
   return (
@@ -1161,17 +1177,17 @@ export function ExtractCircularView({
               />
             </label>
 
-            {/* Start Date with calendar picker & verification warning */}
+            {/* Start Date & Time with datetime-local picker & verification warning */}
             <div className="block">
               <span className="mb-1 block text-xs font-medium text-slate-700">
-                Application Start Date
+                Application Start (Date &amp; Time · BST)
               </span>
               <div className="relative flex items-center">
                 <input
                   type="text"
                   value={draft.startDate}
                   onChange={(e) => updateDraft({ ...draft, startDate: e.target.value })}
-                  placeholder="YYYY-MM-DD"
+                  placeholder="YYYY-MM-DD HH:mm"
                   className={`w-full rounded-md border px-3 py-2 pr-9 font-mono text-xs text-slate-900 font-tabular focus:outline-none focus:ring-2 ${
                     startDateNeedsCheck
                       ? 'border-amber-400 bg-amber-50/40 focus:border-amber-600 focus:ring-amber-500/20'
@@ -1180,11 +1196,12 @@ export function ExtractCircularView({
                 />
                 <input
                   ref={startDatePickerRef}
-                  type="date"
-                  value={isValidIsoDate(draft.startDate) ? draft.startDate : ''}
+                  type="datetime-local"
+                  value={toDatetimeLocalValue(draft.startDate)}
                   onChange={(e) => {
-                    if (e.target.value) {
-                      updateDraft({ ...draft, startDate: e.target.value });
+                    const nextVal = fromDatetimeLocalValue(e.target.value);
+                    if (nextVal) {
+                      updateDraft({ ...draft, startDate: nextVal });
                     }
                   }}
                   tabIndex={-1}
@@ -1194,31 +1211,41 @@ export function ExtractCircularView({
                 <button
                   type="button"
                   onClick={() => openDatePicker(startDatePickerRef)}
-                  title="Pick start date"
+                  title="Pick start date & time (BST)"
                   className="absolute right-2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-teal-700"
                 >
                   <Calendar className="h-3.5 w-3.5" />
                 </button>
               </div>
-              {startDateNeedsCheck && (
+              {startDateNeedsCheck ? (
                 <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-800">
                   <AlertCircle className="h-3 w-3 shrink-0" />
-                  Verify start date in the PDF preview
+                  Verify start date &amp; time in the PDF preview
                 </p>
-              )}
+              ) : (() => {
+                const parsed = parseScheduleDateTime(draft.startDate);
+                if (!parsed) return null;
+                return (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {parsed.hasTime && parsed.time
+                      ? `${formatTime12h(parsed.time)} BST`
+                      : 'Date only — add 24h time if printed (e.g. 20:00)'}
+                  </p>
+                );
+              })()}
             </div>
 
-            {/* End Date with calendar picker & verification warning */}
+            {/* End Date & Time with datetime-local picker & verification warning */}
             <div className="block">
               <span className="mb-1 block text-xs font-medium text-slate-700">
-                Application End Date (Deadline)
+                Application Deadline (Date &amp; Time · BST)
               </span>
               <div className="relative flex items-center">
                 <input
                   type="text"
                   value={draft.endDate}
                   onChange={(e) => updateDraft({ ...draft, endDate: e.target.value })}
-                  placeholder="YYYY-MM-DD"
+                  placeholder="YYYY-MM-DD HH:mm"
                   className={`w-full rounded-md border px-3 py-2 pr-9 font-mono text-xs text-slate-900 font-tabular focus:outline-none focus:ring-2 ${
                     endDateNeedsCheck
                       ? 'border-amber-400 bg-amber-50/40 focus:border-amber-600 focus:ring-amber-500/20'
@@ -1227,11 +1254,12 @@ export function ExtractCircularView({
                 />
                 <input
                   ref={endDatePickerRef}
-                  type="date"
-                  value={isValidIsoDate(draft.endDate) ? draft.endDate : ''}
+                  type="datetime-local"
+                  value={toDatetimeLocalValue(draft.endDate)}
                   onChange={(e) => {
-                    if (e.target.value) {
-                      updateDraft({ ...draft, endDate: e.target.value });
+                    const nextVal = fromDatetimeLocalValue(e.target.value);
+                    if (nextVal) {
+                      updateDraft({ ...draft, endDate: nextVal });
                     }
                   }}
                   tabIndex={-1}
@@ -1241,18 +1269,28 @@ export function ExtractCircularView({
                 <button
                   type="button"
                   onClick={() => openDatePicker(endDatePickerRef)}
-                  title="Pick end date"
+                  title="Pick deadline date & time (BST)"
                   className="absolute right-2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-teal-700"
                 >
                   <Calendar className="h-3.5 w-3.5" />
                 </button>
               </div>
-              {endDateNeedsCheck && (
+              {endDateNeedsCheck ? (
                 <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-800">
                   <AlertCircle className="h-3 w-3 shrink-0" />
-                  Verify deadline in the PDF preview
+                  Verify deadline date &amp; time in the PDF preview
                 </p>
-              )}
+              ) : (() => {
+                const parsed = parseScheduleDateTime(draft.endDate);
+                if (!parsed) return null;
+                return (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {parsed.hasTime && parsed.time
+                      ? `${formatTime12h(parsed.time)} BST`
+                      : 'Date only — add 24h time if printed (e.g. 20:00)'}
+                  </p>
+                );
+              })()}
             </div>
 
             <label className="block">
@@ -1480,11 +1518,11 @@ export function ExtractCircularView({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {isImagePreview && previewUrl && (
+                  {previewUrl && (
                     <button
                       type="button"
                       onClick={() => setImageZoomed((z) => !z)}
-                      title={imageZoomed ? 'Fit image' : 'Zoom in'}
+                      title={imageZoomed ? 'Fit width' : 'Zoom in'}
                       className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                     >
                       {imageZoomed ? (
@@ -1506,18 +1544,28 @@ export function ExtractCircularView({
                       <Maximize2 className="h-3.5 w-3.5" />
                     )}
                   </button>
-                  {(previewUrl || safeExternalPdfUrl) && (
+                  {safeExternalPdfUrl ? (
                     <a
-                      href={previewUrl || safeExternalPdfUrl || '#'}
+                      href={safeExternalPdfUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      title="Open circular in a new tab"
+                      title="Open original circular in a new tab"
                       className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-teal-800 hover:bg-slate-100"
                     >
                       <ExternalLink className="h-3 w-3" />
                       Open
                     </a>
-                  )}
+                  ) : previewUrl ? (
+                    <a
+                      href={previewUrl}
+                      download={previewTitle || 'circular.pdf'}
+                      title="Download this circular file"
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-teal-800 hover:bg-slate-100"
+                    >
+                      <Download className="h-3 w-3" />
+                      Download
+                    </a>
+                  ) : null}
                 </div>
               </div>
 
@@ -1560,10 +1608,10 @@ export function ExtractCircularView({
                     />
                   </div>
                 ) : previewUrl ? (
-                  <iframe
-                    src={previewUrl}
-                    title={previewTitle || 'Circular PDF preview'}
-                    className="h-full w-full border-0 bg-white"
+                  <PdfCanvasViewer
+                    url={previewUrl}
+                    zoom={imageZoomed ? 1.5 : 1}
+                    externalUrl={safeExternalPdfUrl}
                   />
                 ) : null}
               </div>

@@ -338,11 +338,11 @@ const CIRCULAR_SCHEMA = {
     },
     startDate: {
       type: 'string',
-      description: 'ONLINE APPLICATION starting date strictly in YYYY-MM-DD format (e.g., "অনলাইনে আবেদনপত্র দাখিল ও পরীক্ষার ফি জমাদান শুরুর তারিখ ও সময়" / "Online application starts"). Convert Bangla digits (০-৯) and DD/MM/YYYY to YYYY-MM-DD. NEVER use circular memo/publication date or age calculation cutoff date ("বয়স গণনার তারিখ"). Empty string if not printed.',
+      description: 'ONLINE APPLICATION starting date & time (Bangladesh time) in "YYYY-MM-DD HH:mm" 24-hour format whenever a time is printed (e.g., "০৩/১২/২০২৬ খ্রিঃ রাত ৮:০০ ঘটিকা" -> "2026-12-03 20:00", "সকাল ১০:০০" -> "10:00", "বিকাল ৫:০০" -> "17:00"). If NO time is printed, use "YYYY-MM-DD". Convert Bangla digits (০-৯) and DD/MM/YYYY. NEVER use circular memo/publication date or age cutoff date ("বয়স গণনার তারিখ"). Empty string if absent.',
     },
     endDate: {
       type: 'string',
-      description: 'ONLINE APPLICATION FINAL submission closing date strictly in YYYY-MM-DD format (e.g., "আবেদনপত্র জমাদানের শেষ তারিখ ও সময়" / "Last date of online submission"). Convert Bangla digits (০-৯) and DD/MM/YYYY to YYYY-MM-DD. NEVER use the +72-hour post-submission fee payment deadline, age cutoff date, publication date, or exam date. Empty string if not printed.',
+      description: 'ONLINE APPLICATION FINAL submission closing date & time (Bangladesh time) in "YYYY-MM-DD HH:mm" 24-hour format whenever a time is printed (e.g., "২৩/১২/২০২৬ খ্রিঃ রাত ৮:০০ ঘটিকা" -> "2026-12-23 20:00", "বিকাল ৫:০০" -> "17:00", "রাত ১১:৫৯" -> "23:59"). If NO time is printed, use "YYYY-MM-DD". NEVER use the +72-hour post-submission fee payment deadline, age cutoff date, publication date, or exam date. Empty string if absent.',
     },
     qualifications: {
       type: 'string',
@@ -362,7 +362,7 @@ const CIRCULAR_SCHEMA = {
     },
     admitCardHint: {
       type: 'string',
-      description: 'Concise structured notes capturing ONLY authentic circular details NOT stored in other fields: exact application start/end TIME (e.g., "Starts 2026-11-03 8:00 PM; Ends 2026-11-23 8:00 PM"), 72-hour fee payment deadline if different (e.g., "Fee deadline for submitted applicants: 2026-11-26 8:00 PM"), SMS payment format/prefix (e.g., "NDR <User ID> to 16222"), and admit card/exam notice instructions.',
+      description: 'Concise structured notes capturing ONLY authentic circular details NOT stored in other fields: the separate 72-hour fee payment deadline date & time if different (e.g., "Fee deadline for submitted applicants: 2026-12-26 20:00 (8:00 PM BST)"), SMS payment format/prefix (e.g., "NDR <User ID> to 16222"), and admit card/exam notice instructions.',
     },
     additionalPosts: {
       type: 'array',
@@ -471,58 +471,125 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function normalizeIsoDate(raw: unknown): string {
+function extractNormalizedTime24h(text: string): string | null {
+  // Check Bangla time-of-day cues & English AM/PM around HH:mm
+  const banglaWordMatch = text.match(
+    /(ভোর|সকাল|দুপুর|বিকাল|বিকেল|সন্ধ্যা|রাত|রাত্রি|অপরাহ্ণ|পূর্বাহ্ণ)?\s*(\d{1,2})\s*[:.]\s*(\d{2})\s*(?:ঘটিকা|টা|টার)?/i
+  );
+  const ampmMatch = text.match(/\b(\d{1,2})\s*[:.]\s*(\d{2})(?::\d{2})?\s*(am|pm)\b/i);
+
+  if (ampmMatch) {
+    let hour = Number(ampmMatch[1]);
+    const minute = Number(ampmMatch[2]);
+    const period = ampmMatch[3].toLowerCase();
+    if (hour >= 1 && hour <= 12 && minute >= 0 && minute <= 59) {
+      if (period === 'am') {
+        hour = hour === 12 ? 0 : hour;
+      } else {
+        hour = hour === 12 ? 12 : hour + 12;
+      }
+      return `${pad2(hour)}:${pad2(minute)}`;
+    }
+  }
+
+  // Standalone ISO / 24h time like "2026-12-23 20:00" or "2026-12-23T20:00:00"
+  const isoTimeMatch = text.match(/(?:T|\s)(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(?:BST|GMT\+6|\+06:00))?/i);
+  if (banglaWordMatch && banglaWordMatch[1]) {
+    const cue = banglaWordMatch[1].trim();
+    let hour = Number(banglaWordMatch[2]);
+    const minute = Number(banglaWordMatch[3]);
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      if (hour <= 12) {
+        if (cue === 'রাত' || cue === 'রাত্রি') {
+          if (hour === 12) hour = 0; // midnight
+          else if (hour >= 6 && hour <= 11) hour += 12;
+        } else if (cue === 'বিকাল' || cue === 'বিকেল' || cue === 'সন্ধ্যা' || cue === 'অপরাহ্ণ') {
+          if (hour >= 1 && hour <= 11) hour += 12;
+        } else if (cue === 'দুপুর') {
+          if (hour >= 1 && hour <= 5) hour += 12;
+        } else if (cue === 'ভোর' || cue === 'সকাল' || cue === 'পূর্বাহ্ণ') {
+          if (hour === 12) hour = 0;
+        }
+      }
+      return `${pad2(hour)}:${pad2(minute)}`;
+    }
+  }
+
+  if (isoTimeMatch) {
+    const hour = Number(isoTimeMatch[1]);
+    const minute = Number(isoTimeMatch[2]);
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      return `${pad2(hour)}:${pad2(minute)}`;
+    }
+  }
+
+  return null;
+}
+
+function normalizeIsoDateTime(raw: unknown): string {
   const cleaned = toAsciiDigits(sanitizeString(raw)).replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
   if (!cleaned) return '';
 
-  // Already YYYY-MM-DD (optionally followed by time text)
-  const ymd = cleaned.match(/\b(20\d{2}|19\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/);
+  let isoDate = '';
+
+  // Already YYYY-MM-DD (optionally followed by T or space + time text)
+  const ymd = cleaned.match(/\b(20\d{2}|19\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/);
   if (ymd) {
     const y = Number(ymd[1]);
     const m = Number(ymd[2]);
     const d = Number(ymd[3]);
-    if (isValidYmd(y, m, d)) return `${y}-${pad2(m)}-${pad2(d)}`;
+    if (isValidYmd(y, m, d)) isoDate = `${y}-${pad2(m)}-${pad2(d)}`;
   }
 
   // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY (standard in Bangladesh circulars)
-  const dmy = cleaned.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2}|19\d{2})\b/);
-  if (dmy) {
-    const first = Number(dmy[1]);
-    const second = Number(dmy[2]);
-    const year = Number(dmy[3]);
-    if (isValidYmd(year, second, first)) {
-      return `${year}-${pad2(second)}-${pad2(first)}`;
-    }
-    if (isValidYmd(year, first, second)) {
-      return `${year}-${pad2(first)}-${pad2(second)}`;
+  if (!isoDate) {
+    const dmy = cleaned.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2}|19\d{2})\b/);
+    if (dmy) {
+      const first = Number(dmy[1]);
+      const second = Number(dmy[2]);
+      const year = Number(dmy[3]);
+      if (isValidYmd(year, second, first)) {
+        isoDate = `${year}-${pad2(second)}-${pad2(first)}`;
+      } else if (isValidYmd(year, first, second)) {
+        isoDate = `${year}-${pad2(first)}-${pad2(second)}`;
+      }
     }
   }
 
   // "15 December 2026" or "১৫ ডিসেম্বর ২০২৬"
-  const dayMonthYear = cleaned.match(/(\d{1,2})\s+([^\d\s]+)\s+(20\d{2}|19\d{2})/);
-  if (dayMonthYear) {
-    const d = Number(dayMonthYear[1]);
-    const mToken = dayMonthYear[2].toLowerCase().replace(/\.$/, '');
-    const y = Number(dayMonthYear[3]);
-    const mm = MONTH_NAME_MAP[mToken];
-    if (mm && isValidYmd(y, Number(mm), d)) {
-      return `${y}-${mm}-${pad2(d)}`;
+  if (!isoDate) {
+    const dayMonthYear = cleaned.match(/(\d{1,2})\s+([^\d\s]+)\s+(20\d{2}|19\d{2})/);
+    if (dayMonthYear) {
+      const d = Number(dayMonthYear[1]);
+      const mToken = dayMonthYear[2].toLowerCase().replace(/\.$/, '');
+      const y = Number(dayMonthYear[3]);
+      const mm = MONTH_NAME_MAP[mToken];
+      if (mm && isValidYmd(y, Number(mm), d)) {
+        isoDate = `${y}-${mm}-${pad2(d)}`;
+      }
     }
   }
 
   // "December 15 2026"
-  const monthDayYear = cleaned.match(/([^\d\s]+)\s+(\d{1,2})\s+(20\d{2}|19\d{2})/);
-  if (monthDayYear) {
-    const mToken = monthDayYear[1].toLowerCase().replace(/\.$/, '');
-    const d = Number(monthDayYear[2]);
-    const y = Number(monthDayYear[3]);
-    const mm = MONTH_NAME_MAP[mToken];
-    if (mm && isValidYmd(y, Number(mm), d)) {
-      return `${y}-${mm}-${pad2(d)}`;
+  if (!isoDate) {
+    const monthDayYear = cleaned.match(/([^\d\s]+)\s+(\d{1,2})\s+(20\d{2}|19\d{2})/);
+    if (monthDayYear) {
+      const mToken = monthDayYear[1].toLowerCase().replace(/\.$/, '');
+      const d = Number(monthDayYear[2]);
+      const y = Number(monthDayYear[3]);
+      const mm = MONTH_NAME_MAP[mToken];
+      if (mm && isValidYmd(y, Number(mm), d)) {
+        isoDate = `${y}-${mm}-${pad2(d)}`;
+      }
     }
   }
 
-  return sanitizeString(raw);
+  if (!isoDate) {
+    return sanitizeString(raw);
+  }
+
+  const time24 = extractNormalizedTime24h(cleaned);
+  return time24 ? `${isoDate} ${time24}` : isoDate;
 }
 
 function normalizeSerialNo(raw: unknown): string {
@@ -612,8 +679,8 @@ function normalizeExtractedResult(raw: any, fallbackUrl: string) {
     grade: normalizeGrade(raw?.grade),
     salary: normalizeSalary(raw?.salary),
     vacancies: normalizeVacancies(raw?.vacancies),
-    startDate: normalizeIsoDate(raw?.startDate),
-    endDate: normalizeIsoDate(raw?.endDate),
+    startDate: normalizeIsoDateTime(raw?.startDate),
+    endDate: normalizeIsoDateTime(raw?.endDate),
     qualifications: sanitizeString(raw?.qualifications),
     ageLimit: toAsciiDigits(sanitizeString(raw?.ageLimit)),
     applicationFee: normalizeFeeText(raw?.applicationFee),
@@ -697,28 +764,34 @@ ABSOLUTE AUTHENTICITY & ZERO-HALLUCINATION RULES:
    - Format salary as "BDT MIN - MAX" using the EXACT printed scale digits (never drop or invent a digit).
    - Include ALL qualifications specific to that row: degree & subject, division/CGPA, computer literacy, English/Bangla typing/shorthand/Morse WPM, physical height & chest measurements, driving/motorcycle license requirements, required years of experience, and row-specific departmental age relaxation.
 5. SERIAL-RANGE APPLICATION FEE MAPPING: In the Terms/Conditions section ("শর্তাবলী"), fees are often defined by serial number ranges (e.g., serial 1-4: BDT 200 + VAT/charge; serial 5-13: BDT 100 + VAT/charge; serial 14-17: BDT 50 + VAT/charge via Teletalk SMS to 16222). Compute and write the EXACT matching fee + payment method onto EVERY individual post inside additionalPosts based on its serialNo.
-6. STRICT DATE & TIME DISAMBIGUATION:
-   - startDate (YYYY-MM-DD): ONLY the ONLINE APPLICATION submission start date ("আবেদনপত্র দাখিল ও পরীক্ষার ফি জমাদান শুরুর তারিখ").
-   - endDate (YYYY-MM-DD): ONLY the ONLINE APPLICATION final submission deadline ("আবেদনপত্র জমাদানের শেষ তারিখ").
+6. STRICT DATE & TIME DISAMBIGUATION (BANGLADESH STANDARD TIME, 24-HOUR):
+   - startDate ("YYYY-MM-DD HH:mm" or "YYYY-MM-DD" if no time printed): ONLY the ONLINE APPLICATION submission start date AND exact time ("আবেদনপত্র দাখিল ও পরীক্ষার ফি জমাদান শুরুর তারিখ ও সময়").
+   - endDate ("YYYY-MM-DD HH:mm" or "YYYY-MM-DD" if no time printed): ONLY the ONLINE APPLICATION final submission deadline date AND exact time ("আবেদনপত্র জমাদানের শেষ তারিখ ও সময়").
+   - Convert Bangla time-of-day words accurately to 24-hour BST:
+     * সকাল / ভোর (morning): সকাল ১০:০০ -> 10:00
+     * দুপুর (noon): দুপুর ১২:০০ -> 12:00, দুপুর ২:০০ -> 14:00
+     * বিকাল / বিকেল / সন্ধ্যা (afternoon/evening): বিকাল ৫:০০ -> 17:00, সন্ধ্যা ৬:৩০ -> 18:30
+     * রাত (night): রাত ৮:০০ ঘটিকা -> 20:00, রাত ১১:৫৯ -> 23:59, রাত ১২:০০ -> 00:00
+   - Example: "০৩/১২/২০২৬ খ্রিঃ রাত ৮:০০ ঘটিকা" -> "2026-12-03 20:00"; "২৩/১২/২০২৬ খ্রিঃ রাত ৮:০০ ঘটিকা" -> "2026-12-23 20:00".
    - NEVER use: circular memo/publication date, age-calculation cutoff date ("বয়স গণনার তারিখ"), Finance Ministry circular reference dates, exam date, OR the post-submission +72-hour fee payment deadline as startDate/endDate!
-   - Put exact start/end times (e.g., 8:00 PM), the separate 72-hour fee payment deadline, Teletalk SMS syntax/prefix, and admit card note inside admitCardHint.
-7. EMPTY OVER GUESSED: If any field is genuinely unreadable or absent from the document, return an empty string "". Never fabricate URLs, grades, dates, salaries, or counts.
+   - Put the separate +72-hour fee payment deadline (with its date & time, e.g., "Fee deadline for submitted applicants: 2026-12-26 20:00"), Teletalk SMS syntax/prefix, and admit card note inside admitCardHint.
+7. EMPTY OVER GUESSED: If any field is genuinely unreadable or absent from the document, return an empty string "". Never fabricate URLs, grades, dates, times, salaries, or counts.
 
 MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
 - Does additionalPosts.length equal the highest serial number printed in the circular table (no missing rows between 1 and N)?
 - Are serialNo values strictly sequential (1, 2, ..., N)?
 - Did you read EVERY grade and salary directly from the printed PDF instead of recalling Pay Scale 2015?
 - Does every post's applicationFee match the circular's serial-range fee clause?
-- Are startDate and endDate strictly DD/MM/YYYY -> YYYY-MM-DD from the online application schedule (not age cutoff or +72h fee deadline), with startDate <= endDate?`;
+- Are startDate and endDate strictly DD/MM/YYYY -> "YYYY-MM-DD HH:mm" (24-hour BST, or "YYYY-MM-DD" only if no time is printed) from the online application schedule (not age cutoff or +72h fee deadline), with startDate <= endDate?`;
 
       const instructionPrompt =
         'Extract ALL job circular details faithfully and completely from the attached recruitment circular. ' +
         'Check EVERY page and EVERY column (both left and right table columns + bottom terms/conditions). ' +
-        'Read all Bangla digits (০-৯) carefully pixel-by-pixel and convert numbers (serialNo, vacancies, grade, salary, fees, dates) to ASCII digits (0-9). ' +
+        'Read all Bangla digits (০-৯) carefully pixel-by-pixel and convert numbers (serialNo, vacancies, grade, salary, fees, dates, times) to ASCII digits (0-9). ' +
         'CRITICAL: Do NOT substitute memorized old 2015 Pay Scale salaries—use ONLY the exact pay scale numbers printed inside this document (e.g. Pay Scale 2026 if printed). ' +
         'Map the serial-range application fee ("ক্রমিক নং X হতে Y") individually onto every matching post in additionalPosts. ' +
         'Keep each post\'s exact official title, grade, salary, vacancy count, and complete row-specific qualifications (education, typing/shorthand/Morse WPM, height/chest, license, experience, departmental age relaxation). ' +
-        'Double-check startDate and endDate from the online application schedule only (never age cutoff date, publication/memo date, or +72-hour fee window), and put exact times, +72h fee deadline, SMS instructions, and admit card notes into admitCardHint. ' +
+        'Double-check startDate and endDate INCLUDING exact 24-hour BST time ("YYYY-MM-DD HH:mm", e.g. রাত ৮:০০ -> 20:00, বিকাল ৫:০০ -> 17:00, সকাল ১০:০০ -> 10:00) from the online application schedule only (never age cutoff date, publication/memo date, or +72-hour fee window), and put the separate +72h fee deadline (date & time), SMS instructions, and admit card notes into admitCardHint. ' +
         'List EVERY single advertised post (serial 1 through N) in additionalPosts in ascending serialNo order without skipping a single row.';
 
       const inputParts: any[] = [];
@@ -971,7 +1044,7 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
       }
     }
 
-    return normalizeIsoDate(cleaned);
+    return normalizeIsoDateTime(cleaned);
   }
 
   app.post('/api/extract-applicant-copy', verifyBearerToken, async (req: Request, res: Response) => {

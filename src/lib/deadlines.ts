@@ -7,6 +7,15 @@ export interface DeadlineInfo {
   urgent: boolean;
   expired: boolean;
   daysLeft: number;
+  hasTime?: boolean;
+  formattedTime?: string;
+}
+
+export interface ParsedSchedule {
+  date: string; // YYYY-MM-DD
+  time: string | null; // HH:mm (24h BST)
+  hasTime: boolean;
+  ms: number; // UTC ms corresponding to BST moment (or end-of-day BST if date-only)
 }
 
 export interface PaymentWindowInfo {
@@ -35,27 +44,215 @@ export interface StudyingUrgencyStyle {
   textClass: string;
 }
 
+export const APP_TIMEZONE = 'Asia/Dhaka';
+const BST_OFFSET_MS = 6 * 60 * 60 * 1000;
+
+export function getTodayBstDateString(nowMs = Date.now()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: APP_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(nowMs));
+  } catch {
+    // Fallback to fixed UTC+6 offset if Intl timezone data is unavailable
+    return new Date(nowMs + BST_OFFSET_MS).toISOString().slice(0, 10);
+  }
+}
+
+function parseYmdToUtcMs(ymd: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const ms = Date.UTC(year, month - 1, day);
+  const verify = new Date(ms);
+  if (
+    verify.getUTCFullYear() !== year ||
+    verify.getUTCMonth() !== month - 1 ||
+    verify.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return ms;
+}
+
+export function formatTime12h(hhmm: string): string {
+  const match = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return hhmm;
+  const h24 = Number(match[1]);
+  const min = match[2];
+  if (h24 < 0 || h24 > 23) return hhmm;
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${min} ${period}`;
+}
+
+/**
+ * Parses either "YYYY-MM-DD" or "YYYY-MM-DD HH:mm" (or ISO "YYYY-MM-DDTHH:mm[:ss]")
+ * strictly as Bangladesh Standard Time (Asia/Dhaka, UTC+6).
+ */
+export function parseScheduleDateTime(raw: string): ParsedSchedule | null {
+  const cleaned = raw.trim();
+  if (!cleaned) return null;
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(cleaned);
+  if (!match) return null;
+  const datePart = match[1];
+  const dayUtcMs = parseYmdToUtcMs(datePart);
+  if (dayUtcMs === null) return null;
+
+  if (match[2] !== undefined && match[3] !== undefined) {
+    const hour = Number(match[2]);
+    const minute = Number(match[3]);
+    const second = match[4] !== undefined ? Number(match[4]) : 0;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+      return null;
+    }
+    const timeStr = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    const bstInstantMs =
+      dayUtcMs + (hour * 3600 + minute * 60 + second) * 1000 - BST_OFFSET_MS;
+    return { date: datePart, time: timeStr, hasTime: true, ms: bstInstantMs };
+  }
+
+  // Date-only: treat as 23:59:59.999 BST
+  return {
+    date: datePart,
+    time: null,
+    hasTime: false,
+    ms: dayUtcMs + 86400000 - 1 - BST_OFFSET_MS,
+  };
+}
+
+export function formatScheduleDisplay(raw: string): string {
+  const parsed = parseScheduleDateTime(raw);
+  if (!parsed) return raw.trim();
+  if (!parsed.hasTime || !parsed.time) return parsed.date;
+  return `${parsed.date} · ${formatTime12h(parsed.time)}`;
+}
+
 export function getDeadlineInfo(endDate: string, nowMs = Date.now()): DeadlineInfo | null {
-  const cleaned = endDate.trim();
-  if (!cleaned || !/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) return null;
-  const end = new Date(`${cleaned}T23:59:59`);
-  if (Number.isNaN(end.getTime())) return null;
-  const diffDays = Math.ceil((end.getTime() - nowMs) / (1000 * 60 * 60 * 24));
+  const parsed = parseScheduleDateTime(endDate);
+  if (!parsed) return null;
+
+  if (parsed.hasTime && parsed.time) {
+    const diffMs = parsed.ms - nowMs;
+    const formattedTime = formatTime12h(parsed.time);
+    if (diffMs <= 0) {
+      const absMinutes = Math.max(1, Math.floor(Math.abs(diffMs) / 60000));
+      const absHours = Math.floor(absMinutes / 60);
+      if (absHours < 1) {
+        return {
+          label: `Closed ${absMinutes}m ago`,
+          urgent: false,
+          expired: true,
+          daysLeft: -1,
+          hasTime: true,
+          formattedTime,
+        };
+      }
+      if (absHours < 24) {
+        return {
+          label: `Closed ${absHours}h ago`,
+          urgent: false,
+          expired: true,
+          daysLeft: -1,
+          hasTime: true,
+          formattedTime,
+        };
+      }
+      const absDays = Math.floor(absHours / 24);
+      return {
+        label: `Closed ${absDays}d ago`,
+        urgent: false,
+        expired: true,
+        daysLeft: -absDays,
+        hasTime: true,
+        formattedTime,
+      };
+    }
+
+    const totalMinutes = Math.ceil(diffMs / 60000);
+    const hoursLeft = Math.floor(totalMinutes / 60);
+    const minutesLeft = totalMinutes % 60;
+
+    if (hoursLeft < 1) {
+      return {
+        label: `${totalMinutes}m left`,
+        urgent: true,
+        expired: false,
+        daysLeft: 0,
+        hasTime: true,
+        formattedTime,
+      };
+    }
+    if (hoursLeft < 24) {
+      return {
+        label: minutesLeft > 0 ? `${hoursLeft}h ${minutesLeft}m left` : `${hoursLeft}h left`,
+        urgent: true,
+        expired: false,
+        daysLeft: 0,
+        hasTime: true,
+        formattedTime,
+      };
+    }
+
+    const days = Math.floor(hoursLeft / 24);
+    const remHours = hoursLeft % 24;
+    if (days <= 5) {
+      return {
+        label: remHours > 0 ? `${days}d ${remHours}h left` : `${days}d left`,
+        urgent: true,
+        expired: false,
+        daysLeft: days,
+        hasTime: true,
+        formattedTime,
+      };
+    }
+    return {
+      label: `${days}d left`,
+      urgent: false,
+      expired: false,
+      daysLeft: days,
+      hasTime: true,
+      formattedTime,
+    };
+  }
+
+  // Date-only fallback: compare exact calendar dates in Asia/Dhaka (BST)
+  const endDayMs = parseYmdToUtcMs(parsed.date);
+  const todayDayMs = parseYmdToUtcMs(getTodayBstDateString(nowMs));
+  if (endDayMs === null || todayDayMs === null) return null;
+  const diffDays = Math.round((endDayMs - todayDayMs) / (1000 * 60 * 60 * 24));
   if (diffDays < 0) {
     return {
       label: `Closed ${Math.abs(diffDays)}d ago`,
       urgent: false,
       expired: true,
       daysLeft: diffDays,
+      hasTime: false,
     };
   }
   if (diffDays === 0) {
-    return { label: 'Closes today', urgent: true, expired: false, daysLeft: 0 };
+    return { label: 'Closes today', urgent: true, expired: false, daysLeft: 0, hasTime: false };
   }
   if (diffDays <= 5) {
-    return { label: `${diffDays}d left`, urgent: true, expired: false, daysLeft: diffDays };
+    return {
+      label: `${diffDays}d left`,
+      urgent: true,
+      expired: false,
+      daysLeft: diffDays,
+      hasTime: false,
+    };
   }
-  return { label: `${diffDays}d left`, urgent: false, expired: false, daysLeft: diffDays };
+  return {
+    label: `${diffDays}d left`,
+    urgent: false,
+    expired: false,
+    daysLeft: diffDays,
+    hasTime: false,
+  };
 }
 
 /**
@@ -121,7 +318,7 @@ export function getStudyingUrgencyStyle(
   if (deadline.daysLeft <= 1) {
     return {
       level: 'critical',
-      label: deadline.daysLeft === 0 ? 'Closes today · Critical' : '1d left · Critical',
+      label: `${deadline.label} · Critical`,
       rowClass: 'bg-red-50/90 hover:bg-red-100/60',
       dotClass: 'bg-red-600',
       textClass: 'text-red-700 font-semibold',
@@ -130,7 +327,7 @@ export function getStudyingUrgencyStyle(
   if (deadline.daysLeft <= 3) {
     return {
       level: 'urgent',
-      label: `${deadline.daysLeft}d left · Urgent`,
+      label: `${deadline.label} · Urgent`,
       rowClass: 'bg-amber-50/85 hover:bg-amber-100/55',
       dotClass: 'bg-amber-500',
       textClass: 'text-amber-800 font-semibold',
@@ -139,7 +336,7 @@ export function getStudyingUrgencyStyle(
   if (deadline.daysLeft <= 7) {
     return {
       level: 'soon',
-      label: `${deadline.daysLeft}d left · Soon`,
+      label: `${deadline.label} · Soon`,
       rowClass: 'bg-yellow-50/70 hover:bg-yellow-100/50',
       dotClass: 'bg-yellow-500',
       textClass: 'text-amber-700 font-medium',
@@ -147,7 +344,7 @@ export function getStudyingUrgencyStyle(
   }
   return {
     level: 'safe',
-    label: `${deadline.daysLeft}d left · Open`,
+    label: `${deadline.label} · Open`,
     rowClass: 'bg-emerald-50/35 hover:bg-emerald-50/65',
     dotClass: 'bg-emerald-500',
     textClass: 'text-emerald-800 font-medium',
@@ -250,8 +447,9 @@ export function collectUrgentAlerts(jobs: JobRecord[], nowMs = Date.now()): Urge
           organization: job.organization,
           kind: 'deadline',
           severity: deadline.daysLeft <= 1 ? 'critical' : 'warning',
-          message:
-            deadline.daysLeft === 0
+          message: deadline.hasTime
+            ? `Application closes in ${deadline.label.replace(/ left$/, '')} (${formatScheduleDisplay(job.endDate)} BST)`
+            : deadline.daysLeft === 0
               ? 'Application closes today'
               : `Application closes in ${deadline.daysLeft}d (${job.endDate})`,
         });

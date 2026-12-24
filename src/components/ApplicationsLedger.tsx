@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   Check,
   Clock,
   Copy,
@@ -11,6 +12,7 @@ import {
   FolderOpen,
   KeyRound,
   Lock,
+  Pencil,
   RefreshCw,
   Search,
   Trash2,
@@ -25,11 +27,14 @@ import {
 } from '../types';
 import {
   collectUrgentAlerts,
+  formatScheduleDisplay,
+  formatTime12h,
   getDeadlineInfo,
   getEffectiveStatus,
   getPaymentWindowInfo,
   getStudyingUrgencyStyle,
   isLockedExpired,
+  parseScheduleDateTime,
 } from '../lib/deadlines';
 import { parseDriveLinksFromNotes } from '../lib/googleDrive';
 
@@ -90,6 +95,9 @@ export function ApplicationsLedger({
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editingJob, setEditingJob] = useState<JobRecord | null>(null);
+  const [editTab, setEditTab] = useState<'status' | 'details'>('status');
+  const startPickerRef = useRef<HTMLInputElement | null>(null);
+  const endPickerRef = useRef<HTMLInputElement | null>(null);
 
   const urgentAlerts = useMemo(() => collectUrgentAlerts(jobs), [jobs]);
 
@@ -167,12 +175,46 @@ export function ApplicationsLedger({
     setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const handleOpenEdit = (job: JobRecord) => {
-    if (isLockedExpired(job)) return;
-    setEditingJob(job);
+  const handleOpenEdit = (job: JobRecord, initialTab?: 'status' | 'details') => {
+    const locked = isLockedExpired(job);
+    setEditTab(locked ? 'details' : initialTab || 'status');
+    setEditingJob({ ...job });
   };
 
+  const toDatetimeLocal = (val: string): string => {
+    const parsed = parseScheduleDateTime(val);
+    if (!parsed) return '';
+    return `${parsed.date}T${parsed.time || '20:00'}`;
+  };
+
+  const fromDatetimeLocal = (val: string): string => {
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(val.trim());
+    return m ? `${m[1]} ${m[2]}` : val.trim();
+  };
+
+  const openPicker = (ref: React.RefObject<HTMLInputElement | null>) => {
+    const el = ref.current;
+    if (!el) return;
+    if (typeof el.showPicker === 'function') {
+      try {
+        el.showPicker();
+        return;
+      } catch {
+        // fallback to focus
+      }
+    }
+    el.focus();
+  };
+
+  const editingOriginal = useMemo(() => {
+    if (!editingJob) return null;
+    return jobs.find((j) => j.id === editingJob.id && j.rowNumber === editingJob.rowNumber) || null;
+  }, [editingJob, jobs]);
+
+  const editingOriginalLocked = editingOriginal ? isLockedExpired(editingOriginal) : false;
+
   const handleStatusChange = (nextStatus: ApplicationStatus) => {
+    if (editingOriginalLocked) return;
     setEditingJob((prev) => {
       if (!prev) return null;
       let nextPayment: PaymentStatus = prev.paymentStatus;
@@ -197,20 +239,47 @@ export function ApplicationsLedger({
   const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingJob) return;
-    const originalJob = jobs.find((j) => j.id === editingJob.id && j.rowNumber === editingJob.rowNumber);
-    if (originalJob && isLockedExpired(originalJob)) {
-      setEditingJob(null);
+    const postNameTrimmed = editingJob.postName.trim();
+    if (!postNameTrimmed) {
+      setEditTab('details');
       return;
     }
+
     const nowIso = new Date().toISOString();
+    const locked = editingOriginal ? isLockedExpired(editingOriginal) : false;
     const shouldStampApplied =
+      !locked &&
       (editingJob.status === 'Applied - Payment Pending' ||
         editingJob.status === 'Paid & Confirmed') &&
       !editingJob.appliedAt.trim();
+
     onRequestUpdate({
       ...editingJob,
+      postName: postNameTrimmed,
+      organization: editingJob.organization.trim(),
+      circularRef: editingJob.circularRef.trim(),
+      grade: editingJob.grade.trim(),
+      salary: editingJob.salary.trim(),
+      vacancies: editingJob.vacancies.trim(),
+      startDate: editingJob.startDate.trim(),
+      endDate: editingJob.endDate.trim(),
+      applicationFee: editingJob.applicationFee.trim(),
+      ageLimit: editingJob.ageLimit.trim(),
+      applyUrl: editingJob.applyUrl.trim(),
+      qualifications: editingJob.qualifications.trim(),
+      notes: editingJob.notes.trim(),
+      // Keep status/payment/credentials untouched when editing details of a locked expired row
+      status: locked && editingOriginal ? editingOriginal.status : editingJob.status,
+      paymentStatus: locked && editingOriginal ? editingOriginal.paymentStatus : editingJob.paymentStatus,
+      paymentRef: locked && editingOriginal ? editingOriginal.paymentRef : editingJob.paymentRef.trim(),
+      userId: locked && editingOriginal ? editingOriginal.userId : editingJob.userId.trim(),
+      password: locked && editingOriginal ? editingOriginal.password : editingJob.password.trim(),
+      appliedAt: locked && editingOriginal
+        ? editingOriginal.appliedAt
+        : shouldStampApplied
+          ? nowIso
+          : editingJob.appliedAt.trim(),
       updatedAt: nowIso,
-      appliedAt: shouldStampApplied ? nowIso : editingJob.appliedAt.trim(),
     });
     setEditingJob(null);
   };
@@ -507,9 +576,24 @@ export function ApplicationsLedger({
                       </td>
 
                       <td className="px-4 py-3.5 font-mono text-xs font-tabular whitespace-nowrap">
-                        <p className="text-slate-600">
-                          {job.startDate || '—'} → {job.endDate || '—'}
-                        </p>
+                        {(() => {
+                          const startFmt = formatScheduleDisplay(job.startDate);
+                          const endFmt = formatScheduleDisplay(job.endDate);
+                          const hasAnyTime = startFmt.includes('·') || endFmt.includes('·');
+                          if (hasAnyTime) {
+                            return (
+                              <div className="space-y-0.5 text-slate-600">
+                                <p>{startFmt || '—'}</p>
+                                <p className="text-slate-800">→ {endFmt || '—'}</p>
+                              </div>
+                            );
+                          }
+                          return (
+                            <p className="text-slate-600">
+                              {startFmt || '—'} → {endFmt || '—'}
+                            </p>
+                          );
+                        })()}
                         {studyingStyle ? (
                           <p
                             className={`mt-1 inline-flex items-center gap-1.5 text-[11px] ${studyingStyle.textClass}`}
@@ -655,12 +739,12 @@ export function ApplicationsLedger({
                           {lockedExpired ? (
                             <button
                               type="button"
-                              disabled
-                              className="inline-flex cursor-not-allowed items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-400"
-                              title="Application expired before applying — status and payment updates are locked"
+                              onClick={() => handleOpenEdit(job, 'details')}
+                              className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-white/80 hover:text-teal-800"
+                              title="Fix job details (salary, grade, deadline). Status & payment remain locked while expired."
                             >
-                              <Lock className="h-3.5 w-3.5" />
-                              Locked
+                              <Pencil className="h-3.5 w-3.5" />
+                              Edit
                             </button>
                           ) : (
                             <>
@@ -675,13 +759,9 @@ export function ApplicationsLedger({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleOpenEdit(job)}
+                                onClick={() => handleOpenEdit(job, 'status')}
                                 className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-white/80 hover:text-teal-800"
-                                title={
-                                  isStudying
-                                    ? 'Update status once you apply'
-                                    : 'Update status, payment, User ID & password'
-                                }
+                                title="Edit job details (salary, grade, dates), status, payment, User ID & password"
                               >
                                 <KeyRound className="h-3.5 w-3.5" />
                                 Update
@@ -718,7 +798,7 @@ export function ApplicationsLedger({
         </div>
       )}
 
-      {/* Update Status & Admit-Card Key Modal */}
+      {/* Update Job Details, Status & Admit-Card Key Modal */}
       {editingJob && (
         <div
           className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
@@ -727,15 +807,16 @@ export function ApplicationsLedger({
         >
           <form
             onSubmit={handleSaveEdit}
-            className="w-full max-w-lg rounded-lg border border-slate-200 bg-white p-6 shadow-xl"
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-lg border border-slate-200 bg-white shadow-xl"
           >
-            <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-3">
+            {/* Header */}
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4 shrink-0">
               <div className="min-w-0">
                 <h3 className="truncate text-base font-semibold text-slate-900">
-                  {editingJob.postName}
+                  {editingJob.postName || 'Edit application'}
                 </h3>
                 <p className="truncate text-xs text-slate-500">
-                  {editingJob.organization || 'Update payment status and admit-card credentials'}
+                  {editingJob.organization || 'Update job details, payment status, and admit-card credentials'}
                 </p>
               </div>
               <button
@@ -748,146 +829,434 @@ export function ApplicationsLedger({
               </button>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="block sm:col-span-2">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
-                  Application Status
-                </span>
-                <select
-                  value={editingJob.status}
-                  onChange={(e) => handleStatusChange(e.target.value as ApplicationStatus)}
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                >
-                  {APPLICATION_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {editingJob.status === 'Studying' ? (
-                <div className="sm:col-span-2 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs leading-relaxed text-slate-600">
-                  Payment status (Paid / Unpaid), 72-hour timer, User ID, and
-                  admit-card password stay hidden while in the{' '}
-                  <strong className="text-slate-800">Studying</strong> stage.
-                  Change the status above to{' '}
-                  <strong className="text-slate-800">
-                    Applied - Payment Pending
-                  </strong>{' '}
-                  or <strong className="text-slate-800">Paid &amp; Confirmed</strong>{' '}
-                  once you apply.
-                </div>
-              ) : editingJob.status === 'Expired' ? (
-                <div className="sm:col-span-2 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-3 text-xs leading-relaxed text-red-800">
-                  <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    Marked as <strong>Expired</strong> — payment updates and
-                    admit-card credentials are disabled for expired applications.
-                  </span>
-                </div>
-              ) : (
-                <>
-                  <label className="block sm:col-span-2">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
-                      Payment Status
-                    </span>
-                    <select
-                      value={editingJob.paymentStatus}
-                      onChange={(e) =>
-                        setEditingJob({
-                          ...editingJob,
-                          paymentStatus: e.target.value as PaymentStatus,
-                        })
-                      }
-                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                    >
-                      {PAYMENT_STATUSES.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="block sm:col-span-2">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
-                      Applied Timestamp (starts 72h payment alert timer)
-                    </span>
-                    <input
-                      type="text"
-                      value={editingJob.appliedAt}
-                      onChange={(e) =>
-                        setEditingJob({ ...editingJob, appliedAt: e.target.value })
-                      }
-                      placeholder="Leave blank to stamp current time when marking Applied"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                    />
-                  </label>
-
-                  <label className="block sm:col-span-2">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
-                      Payment Reference / Transaction ID
-                    </span>
-                    <input
-                      type="text"
-                      value={editingJob.paymentRef}
-                      onChange={(e) =>
-                        setEditingJob({ ...editingJob, paymentRef: e.target.value })
-                      }
-                      placeholder="e.g., TxID or Teletalk SMS confirmation"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                    />
-                  </label>
-
-                  <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
-                      User ID (for admit card)
-                    </span>
-                    <input
-                      type="text"
-                      value={editingJob.userId}
-                      onChange={(e) =>
-                        setEditingJob({ ...editingJob, userId: e.target.value })
-                      }
-                      placeholder="Applicant User ID"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                    />
-                  </label>
-
-                  <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
-                      Password / Key (for admit card)
-                    </span>
-                    <input
-                      type="text"
-                      value={editingJob.password}
-                      onChange={(e) =>
-                        setEditingJob({ ...editingJob, password: e.target.value })
-                      }
-                      placeholder="Portal password or key"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                    />
-                  </label>
-                </>
-              )}
-
-              <label className="block sm:col-span-2">
-                <span className="mb-1 block text-xs font-medium text-slate-700">
-                  Notes / Admit Card Hint
-                </span>
-                <textarea
-                  rows={2}
-                  value={editingJob.notes}
-                  onChange={(e) =>
-                    setEditingJob({ ...editingJob, notes: e.target.value })
-                  }
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                />
-              </label>
+            {/* Tabs */}
+            <div className="flex items-center gap-1 border-b border-slate-200 bg-slate-50/70 px-6 py-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setEditTab('status')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  editTab === 'status'
+                    ? 'bg-white text-teal-800 shadow-xs ring-1 ring-slate-200'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                Status &amp; Keys
+                {editingOriginalLocked && <Lock className="h-3 w-3 text-red-600" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditTab('details')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  editTab === 'details'
+                    ? 'bg-white text-teal-800 shadow-xs ring-1 ring-slate-200'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Job Details (Salary, Dates, Grade)
+              </button>
             </div>
 
-            <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-slate-200 pt-4">
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto px-6 py-5">
+              {editTab === 'status' ? (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {editingOriginalLocked ? (
+                    <div className="sm:col-span-2 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-3 text-xs leading-relaxed text-red-800">
+                      <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        This application expired before applying — status, payment,
+                        and credentials are locked. If the deadline was extracted
+                        incorrectly, switch to the <strong>Job Details</strong> tab
+                        to fix it.
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      <label className="block sm:col-span-2">
+                        <span className="mb-1 block text-xs font-medium text-slate-700">
+                          Application Status
+                        </span>
+                        <select
+                          value={editingJob.status}
+                          onChange={(e) => handleStatusChange(e.target.value as ApplicationStatus)}
+                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                        >
+                          {APPLICATION_STATUSES.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      {editingJob.status === 'Studying' ? (
+                        <div className="sm:col-span-2 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs leading-relaxed text-slate-600">
+                          Payment status (Paid / Unpaid), 72-hour timer, User ID, and
+                          admit-card password stay hidden while in the{' '}
+                          <strong className="text-slate-800">Studying</strong> stage.
+                          Change the status above to{' '}
+                          <strong className="text-slate-800">
+                            Applied - Payment Pending
+                          </strong>{' '}
+                          or <strong className="text-slate-800">Paid &amp; Confirmed</strong>{' '}
+                          once you apply.
+                        </div>
+                      ) : editingJob.status === 'Expired' ? (
+                        <div className="sm:col-span-2 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-3 text-xs leading-relaxed text-red-800">
+                          <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            Marked as <strong>Expired</strong> — payment updates and
+                            admit-card credentials are disabled for expired applications.
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <label className="block sm:col-span-2">
+                            <span className="mb-1 block text-xs font-medium text-slate-700">
+                              Payment Status
+                            </span>
+                            <select
+                              value={editingJob.paymentStatus}
+                              onChange={(e) =>
+                                setEditingJob({
+                                  ...editingJob,
+                                  paymentStatus: e.target.value as PaymentStatus,
+                                })
+                              }
+                              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                            >
+                              {PAYMENT_STATUSES.map((s) => (
+                                <option key={s} value={s}>
+                                  {s}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label className="block sm:col-span-2">
+                            <span className="mb-1 block text-xs font-medium text-slate-700">
+                              Applied Timestamp (starts 72h payment alert timer)
+                            </span>
+                            <input
+                              type="text"
+                              value={editingJob.appliedAt}
+                              onChange={(e) =>
+                                setEditingJob({ ...editingJob, appliedAt: e.target.value })
+                              }
+                              placeholder="Leave blank to stamp current time when marking Applied"
+                              className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                            />
+                          </label>
+
+                          <label className="block sm:col-span-2">
+                            <span className="mb-1 block text-xs font-medium text-slate-700">
+                              Payment Reference / Transaction ID
+                            </span>
+                            <input
+                              type="text"
+                              value={editingJob.paymentRef}
+                              onChange={(e) =>
+                                setEditingJob({ ...editingJob, paymentRef: e.target.value })
+                              }
+                              placeholder="e.g., TxID or Teletalk SMS confirmation"
+                              className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                            />
+                          </label>
+
+                          <label className="block">
+                            <span className="mb-1 block text-xs font-medium text-slate-700">
+                              User ID (for admit card)
+                            </span>
+                            <input
+                              type="text"
+                              value={editingJob.userId}
+                              onChange={(e) =>
+                                setEditingJob({ ...editingJob, userId: e.target.value })
+                              }
+                              placeholder="Applicant User ID"
+                              className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                            />
+                          </label>
+
+                          <label className="block">
+                            <span className="mb-1 block text-xs font-medium text-slate-700">
+                              Password / Key (for admit card)
+                            </span>
+                            <input
+                              type="text"
+                              value={editingJob.password}
+                              onChange={(e) =>
+                                setEditingJob({ ...editingJob, password: e.target.value })
+                              }
+                              placeholder="Portal password or key"
+                              className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                            />
+                          </label>
+                        </>
+                      )}
+                    </>
+                  )}
+
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Notes / Admit Card Hint
+                    </span>
+                    <textarea
+                      rows={3}
+                      value={editingJob.notes}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, notes: e.target.value })
+                      }
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Job Post Name *
+                    </span>
+                    <input
+                      type="text"
+                      required
+                      value={editingJob.postName}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, postName: e.target.value })
+                      }
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Organization / Ministry
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.organization}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, organization: e.target.value })
+                      }
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Circular Reference
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.circularRef}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, circularRef: e.target.value })
+                      }
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Grade
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.grade}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, grade: e.target.value })
+                      }
+                      placeholder="e.g., Grade-9"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Salary Scale
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.salary}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, salary: e.target.value })
+                      }
+                      placeholder="e.g., BDT 22,000 - 53,060"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+
+                  <div className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Application Start (Date &amp; Time · BST)
+                    </span>
+                    <div className="relative flex items-center">
+                      <input
+                        type="text"
+                        value={editingJob.startDate}
+                        onChange={(e) =>
+                          setEditingJob({ ...editingJob, startDate: e.target.value })
+                        }
+                        placeholder="YYYY-MM-DD HH:mm"
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 pr-9 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      />
+                      <input
+                        ref={startPickerRef}
+                        type="datetime-local"
+                        value={toDatetimeLocal(editingJob.startDate)}
+                        onChange={(e) => {
+                          const next = fromDatetimeLocal(e.target.value);
+                          if (next) setEditingJob({ ...editingJob, startDate: next });
+                        }}
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute right-2 h-5 w-5 opacity-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => openPicker(startPickerRef)}
+                        title="Pick start date & time (BST)"
+                        className="absolute right-2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-teal-700"
+                      >
+                        <Calendar className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {(() => {
+                      const p = parseScheduleDateTime(editingJob.startDate);
+                      return p && p.hasTime && p.time ? (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          {formatTime12h(p.time)} BST
+                        </p>
+                      ) : null;
+                    })()}
+                  </div>
+
+                  <div className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Application Deadline (Date &amp; Time · BST)
+                    </span>
+                    <div className="relative flex items-center">
+                      <input
+                        type="text"
+                        value={editingJob.endDate}
+                        onChange={(e) =>
+                          setEditingJob({ ...editingJob, endDate: e.target.value })
+                        }
+                        placeholder="YYYY-MM-DD HH:mm"
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 pr-9 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      />
+                      <input
+                        ref={endPickerRef}
+                        type="datetime-local"
+                        value={toDatetimeLocal(editingJob.endDate)}
+                        onChange={(e) => {
+                          const next = fromDatetimeLocal(e.target.value);
+                          if (next) setEditingJob({ ...editingJob, endDate: next });
+                        }}
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute right-2 h-5 w-5 opacity-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => openPicker(endPickerRef)}
+                        title="Pick deadline date & time (BST)"
+                        className="absolute right-2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-teal-700"
+                      >
+                        <Calendar className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {(() => {
+                      const p = parseScheduleDateTime(editingJob.endDate);
+                      return p && p.hasTime && p.time ? (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          {formatTime12h(p.time)} BST
+                        </p>
+                      ) : null;
+                    })()}
+                  </div>
+
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Vacancies
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.vacancies}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, vacancies: e.target.value })
+                      }
+                      placeholder="e.g., 158"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Application Fee
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.applicationFee}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, applicationFee: e.target.value })
+                      }
+                      placeholder="e.g., BDT 200 + VAT/charge"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Age Limit
+                    </span>
+                    <input
+                      type="text"
+                      value={editingJob.ageLimit}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, ageLimit: e.target.value })
+                      }
+                      placeholder="e.g., 18-32 years"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Apply URL
+                    </span>
+                    <input
+                      type="url"
+                      value={editingJob.applyUrl}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, applyUrl: e.target.value })
+                      }
+                      placeholder="https://..."
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Qualifications &amp; Requirements
+                    </span>
+                    <textarea
+                      rows={3}
+                      value={editingJob.qualifications}
+                      onChange={(e) =>
+                        setEditingJob({ ...editingJob, qualifications: e.target.value })
+                      }
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 px-6 py-4 shrink-0">
               <button
                 type="button"
                 onClick={() => setEditingJob(null)}
