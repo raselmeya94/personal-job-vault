@@ -552,7 +552,7 @@ export function ExtractCircularView({
       if (extDeadline.state === 'over_72h') {
         notify(
           'warning',
-          'Deadline & 72h payment passed',
+          'Deadline passed (72h+ ago)',
           `Closed ${extDeadline.elapsedLabel}. Switched away from Studying/Unpaid to "Past Deadline - Needs Setup" until you add User ID, Unpaid Copy & Password (setting Password marks Paid).`,
           14000
         );
@@ -753,7 +753,6 @@ export function ExtractCircularView({
       notes: draft.notes.trim(),
       updatedAt: nowIso,
       appliedAt:
-        effectiveStatus === 'Applied - Payment Pending' ||
         effectiveStatus === 'Paid & Confirmed'
           ? nowIso
           : '',

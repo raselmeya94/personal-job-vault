@@ -314,8 +314,7 @@ export function ApplicationsLedger({
     const nowIso = new Date().toISOString();
     const shouldStampApplied =
       !locked &&
-      (finalStatus === 'Applied - Payment Pending' ||
-        finalStatus === 'Paid & Confirmed') &&
+      finalStatus === 'Paid & Confirmed' &&
       !editingJob.appliedAt.trim();
 
     if (autoPromotePaid) {
@@ -514,7 +513,7 @@ export function ApplicationsLedger({
 
       {filter === 'needs_setup' && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs leading-relaxed text-rose-900">
-          <strong className="font-semibold">Past deadline (72h+ payment window over) — Needs Setup:</strong>{' '}
+          <strong className="font-semibold">Past deadline (72h+ since close) — Needs Setup:</strong>{' '}
           These jobs are kept outside Studying and the 72h unpaid alert queue while you finish recording your{' '}
           <strong>Unpaid Applicant Copy</strong>, <strong>User ID</strong>, and <strong>Password</strong>. Entering a real{' '}
           <strong>Password / Key</strong> automatically marks the job as <strong>Paid &amp; Confirmed</strong>.
@@ -746,7 +745,7 @@ export function ApplicationsLedger({
                             {job.paymentRef ? ` · ${job.paymentRef}` : ''}
                           </p>
                         )}
-                        {payWin && (
+                        {payWin ? (
                           <p
                             className={`mt-1 inline-flex items-center gap-1 font-mono text-[11px] font-semibold font-tabular ${
                               payWin.critical ? 'text-red-700' : 'text-amber-700'
@@ -755,7 +754,11 @@ export function ApplicationsLedger({
                             <Clock className="h-3 w-3" />
                             {payWin.label}
                           </p>
-                        )}
+                        ) : effectiveStatus === 'Applied - Payment Pending' ? (
+                          <p className="mt-1 text-[11px] text-amber-700">
+                            Upload Unpaid PDF to confirm 72h timer
+                          </p>
+                        ) : null}
                       </td>
 
                       <td className="px-4 py-3.5 text-xs whitespace-nowrap">
@@ -1003,7 +1006,7 @@ export function ApplicationsLedger({
                               <option key={s} value={s} disabled={disabled}>
                                 {s}
                                 {s === 'Studying' && disabled ? ' (deadline over)' : ''}
-                                {s === 'Applied - Payment Pending' && disabled ? ' (72h over)' : ''}
+                                {s === 'Applied - Payment Pending' && disabled ? ' (72h+ since close)' : ''}
                               </option>
                             );
                           })}
@@ -1102,7 +1105,7 @@ export function ApplicationsLedger({
 
                           <label className="block sm:col-span-2">
                             <span className="mb-1 block text-xs font-medium text-slate-700">
-                              Applied Timestamp (starts 72h payment alert timer)
+                              Applied Timestamp (from Unpaid PDF — starts 72h timer)
                             </span>
                             <input
                               type="text"
@@ -1110,7 +1113,7 @@ export function ApplicationsLedger({
                               onChange={(e) =>
                                 setEditingJob({ ...editingJob, appliedAt: e.target.value })
                               }
-                              placeholder="Leave blank to stamp current time when marking Applied"
+                              placeholder="Auto-filled from Unpaid PDF (or enter manually)"
                               className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                             />
                           </label>

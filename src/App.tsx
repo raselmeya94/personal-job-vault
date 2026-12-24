@@ -645,16 +645,16 @@ export default function App() {
           }`;
 
     setPendingConfirm({
-      title: 'Update row in Google Sheet?',
-      description: `Update row ${updated.rowNumber} for "${updated.postName}" (${detailsText}) inside "${sheetMeta.title}".`,
+      title: 'Save application changes?',
+      description: `Save changes to "${updated.postName}" (${detailsText}) in "${sheetMeta.title}".`,
       warnings: check.warnings,
-      confirmLabel: 'Confirm update',
+      confirmLabel: 'Save changes',
       tone: 'primary',
       action: async () => {
         await updateJobRecord(token, sheetMeta, updated);
         const rows = await fetchJobRecords(token, sheetMeta);
         setJobs(rows);
-        showFeedback(`Updated "${updated.postName}" in Google Sheets.`);
+        showFeedback(`Saved changes for "${updated.postName}".`);
       },
     });
   };
@@ -662,11 +662,11 @@ export default function App() {
   const requestDeleteJob = (job: JobRecord) => {
     if (!token || !sheetMeta || !job.rowNumber) return;
     setPendingConfirm({
-      title: 'Delete application row?',
-      description: `Permanently delete row ${job.rowNumber} ("${job.postName}"${
-        job.organization ? ` — ${job.organization}` : ''
-      }) from "${sheetMeta.title}". This cannot be undone.`,
-      confirmLabel: 'Delete row',
+      title: 'Delete application?',
+      description: `Permanently delete "${job.postName}"${
+        job.organization ? ` (${job.organization})` : ''
+      } from "${sheetMeta.title}". This cannot be undone.`,
+      confirmLabel: 'Delete application',
       tone: 'danger',
       action: async () => {
         await deleteJobRecord(token, sheetMeta, job.rowNumber!);

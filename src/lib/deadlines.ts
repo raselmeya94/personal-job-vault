@@ -384,7 +384,7 @@ export function getPaymentWindowInfo(
 
   if (!needsPaymentCountdown) return null;
 
-  const anchorStr = job.appliedAt.trim() || job.updatedAt.trim();
+  const anchorStr = job.appliedAt.trim();
   if (!anchorStr) return null;
   const anchorMs = new Date(anchorStr).getTime();
   if (Number.isNaN(anchorMs)) return null;
@@ -579,11 +579,10 @@ export function assessCircularDeadline(
       hoursSinceClose,
       elapsedLabel,
       paymentCutoffLabel,
-      summary: `Deadline passed ${elapsedLabel} (72h payment window closed ${paymentCutoffLabel} BST). Cannot save in Studying or Unpaid stage — use "Past Deadline - Needs Setup", "Paid & Confirmed" (with Password), or "Expired".`,
+      summary: `Deadline passed ${elapsedLabel} (more than 72h ago). Cannot save in Studying or Applied - Payment Pending — use "Past Deadline - Needs Setup", "Paid & Confirmed" (with Password), or "Expired".`,
     };
   }
 
-  const leftHours = Math.max(0, Math.floor(PAYMENT_WINDOW_HOURS - hoursSinceClose));
   return {
     state: 'grace_72h',
     expired: true,
@@ -591,7 +590,7 @@ export function assessCircularDeadline(
     hoursSinceClose,
     elapsedLabel,
     paymentCutoffLabel,
-    summary: `Deadline passed ${elapsedLabel} (~${leftHours}h left in 72h payment window). Cannot save in Studying stage — pick "Applied - Payment Pending", "Past Deadline - Needs Setup", "Paid & Confirmed", or "Expired".`,
+    summary: `Deadline passed ${elapsedLabel}. Cannot save in Studying stage — pick "Applied - Payment Pending", "Past Deadline - Needs Setup", "Paid & Confirmed", or "Expired". (Exact 72h payment timer is confirmed from your Unpaid PDF.)`,
   };
 }
 
@@ -815,7 +814,7 @@ export function validateJobCrossCheck(
       errors.push(
         `User ID "${uid}" already belongs to another job post: "${dup.postName}"${
           dup.organization ? ` (${dup.organization})` : ''
-        }. Check that you picked the right job row and User ID.`
+        }. Check that you picked the right job application and User ID.`
       );
     }
   }

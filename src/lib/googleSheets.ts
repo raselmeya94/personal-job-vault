@@ -1,6 +1,8 @@
 import {
   APPLICATION_HEADERS,
+  APPLICATION_STATUSES,
   EMPTY_AUTOFILL_PROFILE,
+  PAYMENT_STATUSES,
   type ApplicationStatus,
   type AutofillProfile,
   type JobRecord,
@@ -315,20 +317,17 @@ function recordToRow(job: JobRecord): string[] {
 }
 
 function normalizeStatus(val: string): ApplicationStatus {
-  const valid: ApplicationStatus[] = [
-    'Studying',
-    'Applied - Payment Pending',
-    'Paid & Confirmed',
-    'Admit Card Ready',
-    'Exam Done',
-    'Expired',
-  ];
-  return valid.includes(val as ApplicationStatus) ? (val as ApplicationStatus) : 'Studying';
+  const cleaned = val.trim();
+  return APPLICATION_STATUSES.includes(cleaned as ApplicationStatus)
+    ? (cleaned as ApplicationStatus)
+    : 'Studying';
 }
 
 function normalizePayment(val: string): PaymentStatus {
-  if (val === 'Paid' || val === 'Pending' || val === 'Unpaid') return val;
-  return 'Unpaid';
+  const cleaned = val.trim();
+  return PAYMENT_STATUSES.includes(cleaned as PaymentStatus)
+    ? (cleaned as PaymentStatus)
+    : 'Unpaid';
 }
 
 function rowToRecord(row: any[], rowNumber: number): JobRecord {

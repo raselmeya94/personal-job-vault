@@ -352,7 +352,7 @@ function buildPopupHtml(): string {
               <select id="extStatus">
                 <option value="Studying">Studying</option>
                 <option value="Past Deadline - Needs Setup">Past Deadline - Needs Setup</option>
-                <option value="Applied - Payment Pending">Applied (Start 72h timer)</option>
+                <option value="Applied - Payment Pending">Applied - Payment Pending</option>
                 <option value="Paid & Confirmed">Paid &amp; Confirmed</option>
                 <option value="Expired">Expired</option>
               </select>
@@ -1286,7 +1286,7 @@ function evaluateRowAlert(row, nowMs) {
     status !== 'Expired' &&
     (status === 'Applied - Payment Pending' || paymentStatus === 'Pending' || Boolean(appliedAt))
   ) {
-    const anchorStr = appliedAt || updatedAt;
+    const anchorStr = appliedAt;
     if (anchorStr) {
       const anchorMs = new Date(anchorStr).getTime();
       if (!Number.isNaN(anchorMs)) {
@@ -2320,7 +2320,8 @@ function getPaymentCountdown(row) {
     return null;
   }
   if (status !== 'Applied - Payment Pending' && pay !== 'Pending' && !appliedAt) return null;
-  const anchor = new Date(appliedAt || updatedAt).getTime();
+  if (!appliedAt) return null;
+  const anchor = new Date(appliedAt).getTime();
   if (Number.isNaN(anchor)) return null;
   const diffMs = anchor + PAYMENT_WINDOW_HOURS * 3600000 - Date.now();
   if (diffMs <= 0) return { label: '72h limit expired — check portal!', critical: true };
@@ -2420,7 +2421,7 @@ function assessCircularDeadlineBst(endDate, nowMs) {
       expired: true,
       over72h: true,
       badgeLabel: 'DATE & 72H OVER',
-      summary: 'Deadline passed ' + elapsedLabel + ' (72h payment window over). Save under "Past Deadline - Needs Setup" until User ID, Unpaid Copy & Password are set.',
+      summary: 'Deadline passed ' + elapsedLabel + ' (more than 72h ago). Save under "Past Deadline - Needs Setup" until User ID, Unpaid Copy & Password are set.',
     };
   }
   return {
@@ -2428,7 +2429,7 @@ function assessCircularDeadlineBst(endDate, nowMs) {
     expired: true,
     over72h: false,
     badgeLabel: 'DEADLINE OVER',
-    summary: 'Deadline passed ' + elapsedLabel + ' (within 72h payment window). Cannot save in Studying — use Applied - Payment Pending or Needs Setup.',
+    summary: 'Deadline passed ' + elapsedLabel + '. Cannot save in Studying — use Applied - Payment Pending or Needs Setup. (Exact 72h timer is confirmed from your Unpaid PDF.)',
   };
 }
 
@@ -2462,7 +2463,7 @@ function syncExtDeadlineUi(autoSwitch) {
       opt.textContent = dl.expired ? 'Studying (deadline over)' : 'Studying';
     } else if (opt.value === 'Applied - Payment Pending') {
       opt.disabled = dl.over72h;
-      opt.textContent = dl.over72h ? 'Applied - Payment Pending (72h over)' : 'Applied (Start 72h timer)';
+      opt.textContent = dl.over72h ? 'Applied - Payment Pending (72h+ since close)' : 'Applied - Payment Pending';
     }
   }
 
@@ -3207,7 +3208,7 @@ function renderDocValidation() {
     lines.push(v.existingSameDoc.label + ' is already saved for this job. Choose whether to keep the existing PDF or replace it.');
   }
   if (v.dupItem) {
-    lines.push('User ID ' + v.userId + ' is already saved on row ' + v.dupItem.rowNumber + ' (' + (v.dupItem.row[2] || 'Untitled') + '). Two jobs cannot share one User ID.');
+    lines.push('User ID ' + v.userId + ' is already saved on "' + (v.dupItem.row[2] || 'another application') + '". Two jobs cannot share one User ID.');
   }
   if (v.hasUidCorrection) {
     lines.push('Same post — Ledger has User ID ' + v.existingRowUid + ', but PDF shows ' + v.extractedUid + '. Update from PDF if entered wrong earlier.');
@@ -3843,7 +3844,6 @@ async function persistSavedIndices() {
 function buildSheetRow(values) {
   const nowIso = new Date().toISOString();
   const status = values.status || 'Studying';
-  const isApplied = status === 'Applied - Payment Pending' || status === 'Paid & Confirmed';
   const id = 'JV-' + nowIso.slice(0, 10).replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
   return {
     id,
@@ -3862,13 +3862,13 @@ function buildSheetRow(values) {
       values.applicationFee || '',
       values.applyUrl || '',
       status,
-      status === 'Paid & Confirmed' ? 'Paid' : 'Unpaid',
+      status === 'Paid & Confirmed' ? 'Paid' : status === 'Applied - Payment Pending' ? 'Pending' : 'Unpaid',
       '',
       '',
       '',
       values.admitCardHint || '',
       nowIso,
-      isApplied ? nowIso : '',
+      status === 'Paid & Confirmed' ? nowIso : '',
     ],
   };
 }
@@ -4235,7 +4235,7 @@ async function init() {
       return;
     }
     if (status === 'Applied - Payment Pending' && baseDl.over72h) {
-      showFeedback('scanFeedback', 'scanMsg', '72h payment window is over — cannot save in Applied - Payment Pending. Choose Past Deadline - Needs Setup.', 'error');
+      showFeedback('scanFeedback', 'scanMsg', 'Deadline passed more than 72h ago — cannot save in Applied - Payment Pending. Choose Past Deadline - Needs Setup.', 'error');
       return;
     }
     $('batchSaveBtn').disabled = true;
@@ -4305,7 +4305,7 @@ async function init() {
     }
     if (status === 'Applied - Payment Pending' && dl.over72h) {
       syncExtDeadlineUi(false);
-      showFeedback('scanFeedback', 'scanMsg', '72h payment window is already over — cannot save in Applied - Payment Pending. Choose Past Deadline - Needs Setup.', 'error');
+      showFeedback('scanFeedback', 'scanMsg', 'Deadline passed more than 72h ago — cannot save in Applied - Payment Pending. Choose Past Deadline - Needs Setup.', 'error');
       return;
     }
     $('saveJobBtn').disabled = true;
@@ -4343,7 +4343,7 @@ async function init() {
         'scanFeedback',
         'scanMsg',
         status === 'Applied - Payment Pending'
-          ? 'Saved (' + built.id + ')! 72-hour payment alert timer started.'
+          ? 'Saved (' + built.id + ')! Upload your Unpaid PDF to confirm the exact 72h payment timer.'
           : 'Saved to Google Sheet as ' + built.id + '. Click "Clear extracted" when you are done with this circular.'
       );
     } catch (err) {
@@ -4822,7 +4822,7 @@ async function init() {
       updatedRow[16] = rawUid;
       updatedRow[17] = rawPwd;
       updatedRow[19] = nowIso;
-      if ((nextStatus === 'Applied - Payment Pending' || nextStatus === 'Paid & Confirmed') && !updatedRow[20]) {
+      if (nextStatus === 'Paid & Confirmed' && !updatedRow[20]) {
         updatedRow[20] = nowIso;
       }
     }
@@ -4858,7 +4858,7 @@ async function init() {
       } else if (autoPromoteKeyPaid) {
         showFeedback('keysFeedback', 'keysMsg', 'Password saved — promoted to Paid & Confirmed (Paid)!');
       } else {
-        showFeedback('keysFeedback', 'keysMsg', nextPayment === 'Paid' ? 'Paid & keys saved! Payment alerts stopped.' : 'Updated row ' + item.rowNumber + ' in Google Sheets.');
+        showFeedback('keysFeedback', 'keysMsg', nextPayment === 'Paid' ? 'Paid & keys saved! Payment alerts stopped.' : 'Saved changes for "' + (item.row[2] || 'this application') + '" in Google Sheets.');
       }
     } catch (err) {
       $('updateKeyBtn').disabled = false;
