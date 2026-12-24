@@ -202,8 +202,10 @@ export function ExtractCircularView({
 
   // Live PDF / image preview state for cross-checking extracted fields
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewBytes, setPreviewBytes] = useState<Uint8Array | null>(null);
   const [previewMime, setPreviewMime] = useState<string>('');
   const [previewTitle, setPreviewTitle] = useState<string>('');
+  const [previewPageCount, setPreviewPageCount] = useState<number>(0);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [showPreview, setShowPreview] = useState(true);
@@ -214,14 +216,65 @@ export function ExtractCircularView({
   const autoLoadedUrlRef = useRef<string>('');
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  const replacePreviewBlob = (nextUrl: string | null, mime = '', title = '') => {
+  const detectMimeFromBytes = (bytes: Uint8Array, fallbackMime: string): string => {
+    if (
+      bytes.byteLength >= 5 &&
+      bytes[0] === 0x25 && // %
+      bytes[1] === 0x50 && // P
+      bytes[2] === 0x44 && // D
+      bytes[3] === 0x46 && // F
+      bytes[4] === 0x2d    // -
+    ) {
+      return 'application/pdf';
+    }
+    if (
+      bytes.byteLength >= 4 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47
+    ) {
+      return 'image/png';
+    }
+    if (
+      bytes.byteLength >= 3 &&
+      bytes[0] === 0xff &&
+      bytes[1] === 0xd8 &&
+      bytes[2] === 0xff
+    ) {
+      return 'image/jpeg';
+    }
+    if (
+      bytes.byteLength >= 12 &&
+      bytes[0] === 0x52 && // R
+      bytes[1] === 0x49 && // I
+      bytes[2] === 0x46 && // F
+      bytes[3] === 0x46 && // F
+      bytes[8] === 0x57 && // W
+      bytes[9] === 0x45 && // E
+      bytes[10] === 0x42 && // B
+      bytes[11] === 0x50    // P
+    ) {
+      return 'image/webp';
+    }
+    return fallbackMime;
+  };
+
+  const replacePreviewBlob = (
+    nextUrl: string | null,
+    mime = '',
+    title = '',
+    bytes: Uint8Array | null = null
+  ) => {
     if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
       URL.revokeObjectURL(previewUrlRef.current);
     }
     previewUrlRef.current = nextUrl;
     setPreviewUrl(nextUrl);
+    setPreviewBytes(bytes);
     setPreviewMime(mime);
     setPreviewTitle(title);
+    setPreviewPageCount(0);
     setImageZoomed(false);
   };
 
@@ -274,14 +327,32 @@ export function ExtractCircularView({
         return { ok: false, error: msg };
       }
 
-      const contentType = (res.headers.get('content-type') || 'application/pdf')
+      const headerType = (res.headers.get('content-type') || 'application/pdf')
         .split(';')[0]
         .trim()
         .toLowerCase();
-      const blob = await res.blob();
+      const arrayBuf = await res.arrayBuffer();
+      const rawBytes = new Uint8Array(arrayBuf);
+      const detectedMime = detectMimeFromBytes(rawBytes, headerType);
+
+      if (detectedMime.startsWith('text/html') || rawBytes.byteLength < 10) {
+        const msg =
+          'That URL returned an HTML webpage instead of a PDF file. Download the PDF and use Upload PDF instead.';
+        replacePreviewBlob(null);
+        setPreviewError(msg);
+        return { ok: false, error: msg };
+      }
+
+      const blob = new Blob([rawBytes], { type: detectedMime });
       const objectUrl = URL.createObjectURL(blob);
       const urlName = cleaned.split('/').pop()?.split('?')[0] || 'Circular preview';
-      replacePreviewBlob(objectUrl, contentType, urlName);
+      autoLoadedUrlRef.current = cleaned;
+      replacePreviewBlob(
+        objectUrl,
+        detectedMime,
+        urlName,
+        detectedMime === 'application/pdf' ? rawBytes : null
+      );
       return { ok: true };
     } catch (err: any) {
       if (err?.name === 'AbortError') {
@@ -300,9 +371,7 @@ export function ExtractCircularView({
   useEffect(() => {
     if (mode === 'upload' && selectedFile) {
       if (!previewUrlRef.current || previewTitle !== selectedFile.name) {
-        const objUrl = URL.createObjectURL(selectedFile);
-        replacePreviewBlob(objUrl, selectedFile.type || 'application/pdf', selectedFile.name);
-        setShowPreview(true);
+        void handleSelectFile(selectedFile);
       }
     } else if (
       mode === 'url' &&
@@ -318,13 +387,26 @@ export function ExtractCircularView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, selectedFile, hasExtracted, pdfUrl]);
 
-  const handleSelectFile = (file: File | null) => {
+  const handleSelectFile = async (file: File | null) => {
     onSessionChange((prev) => ({ ...prev, selectedFile: file }));
     setError(null);
     setPreviewError(null);
     if (file) {
-      const objUrl = URL.createObjectURL(file);
-      replacePreviewBlob(objUrl, file.type || 'application/pdf', file.name);
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const detectedMime = detectMimeFromBytes(bytes, file.type || 'application/pdf');
+        const objUrl = URL.createObjectURL(new Blob([bytes], { type: detectedMime }));
+        replacePreviewBlob(
+          objUrl,
+          detectedMime,
+          file.name,
+          detectedMime === 'application/pdf' ? bytes : null
+        );
+      } catch {
+        const objUrl = URL.createObjectURL(file);
+        replacePreviewBlob(objUrl, file.type || 'application/pdf', file.name, null);
+      }
       setShowPreview(true);
     } else {
       replacePreviewBlob(null);
@@ -837,9 +919,10 @@ export function ExtractCircularView({
                   <input
                     type="url"
                     value={pdfUrl}
-                    onChange={(e) =>
-                      onSessionChange((prev) => ({ ...prev, pdfUrl: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      autoLoadedUrlRef.current = '';
+                      onSessionChange((prev) => ({ ...prev, pdfUrl: e.target.value }));
+                    }}
                     placeholder="https://example.gov.bd/circular-2026.pdf"
                     className="w-full flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                   />
@@ -1513,6 +1596,7 @@ export function ExtractCircularView({
                   {previewTitle && (
                     <p className="truncate font-mono text-[11px] text-slate-500">
                       {previewTitle}
+                      {previewPageCount > 0 ? ` · ${previewPageCount} page${previewPageCount > 1 ? 's' : ''}` : ''}
                     </p>
                   )}
                 </div>
@@ -1607,11 +1691,14 @@ export function ExtractCircularView({
                       }`}
                     />
                   </div>
-                ) : previewUrl ? (
+                ) : previewUrl || previewBytes ? (
                   <PdfCanvasViewer
+                    data={previewBytes}
                     url={previewUrl}
                     zoom={imageZoomed ? 1.5 : 1}
                     externalUrl={safeExternalPdfUrl}
+                    onPageCount={setPreviewPageCount}
+                    onRetry={mode === 'url' && safeExternalPdfUrl ? () => void loadUrlPreview(pdfUrl) : undefined}
                   />
                 ) : null}
               </div>

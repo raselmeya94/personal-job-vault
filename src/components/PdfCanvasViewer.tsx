@@ -1,26 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ExternalLink } from 'lucide-react';
+import { AlertCircle, ExternalLink, RotateCcw } from 'lucide-react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface PdfCanvasViewerProps {
-  url: string;
+  data?: Uint8Array | null;
+  url?: string | null;
   zoom: number;
   externalUrl?: string | null;
   onPageCount?: (count: number) => void;
+  onRetry?: () => void;
 }
 
 /**
- * Renders PDF pages directly onto HTML5 canvases via PDF.js so previews never
- * trigger Chrome's "This page has been blocked by Chrome" iframe PDF error.
+ * Renders PDF pages directly onto HTML5 canvases via PDF.js so previews work
+ * reliably across nested iframes, URL proxies, desktop Chrome, and mobile
+ * without triggering "This page has been blocked by Chrome".
  */
 export function PdfCanvasViewer({
+  data,
   url,
   zoom,
   externalUrl,
   onPageCount,
+  onRetry,
 }: PdfCanvasViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -29,7 +34,7 @@ export function PdfCanvasViewer({
   const [error, setError] = useState<string | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
 
-  // Measure container width so pages auto-fit nicely on any screen size
+  // Always keep containerRef mounted on the outer div so ResizeObserver never detaches
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -47,7 +52,7 @@ export function PdfCanvasViewer({
     return () => window.removeEventListener('resize', measure);
   }, []);
 
-  // Load PDF document from blob:/data:/same-origin URL
+  // Load PDF document using a cloned byte buffer so worker transfer never detaches state
   useEffect(() => {
     let cancelled = false;
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
@@ -60,17 +65,34 @@ export function PdfCanvasViewer({
 
     (async () => {
       try {
-        const res = await fetch(url);
-        if (!res.ok) {
-          throw new Error('Could not read the PDF bytes for preview.');
+        let bytes: Uint8Array;
+        if (data && data.byteLength > 0) {
+          // Copy buffer so PDF.js transferring it to the Web Worker does not detach caller's copy
+          bytes = data.slice();
+        } else if (url) {
+          const res = await fetch(url);
+          if (!res.ok) {
+            throw new Error('Could not read the PDF bytes for preview.');
+          }
+          bytes = new Uint8Array(await res.arrayBuffer());
+        } else {
+          throw new Error('No PDF data available to preview.');
         }
-        const data = await res.arrayBuffer();
+
+        if (bytes.byteLength < 5) {
+          throw new Error('The downloaded PDF file appears empty or incomplete.');
+        }
+
         if (cancelled) return;
 
         loadingTask = pdfjsLib.getDocument({
-          data: new Uint8Array(data),
+          data: bytes,
+          cMapUrl: '/pdfjs/cmaps/',
+          cMapPacked: true,
+          standardFontDataUrl: '/pdfjs/standard_fonts/',
           useSystemFonts: true,
         });
+
         const doc = await loadingTask.promise;
         if (cancelled) {
           await loadingTask.destroy().catch(() => {});
@@ -96,59 +118,62 @@ export function PdfCanvasViewer({
         loadingTask.destroy().catch(() => {});
       }
     };
-  }, [url]);
+  }, [data, url]);
 
-  if (loading) {
-    return (
-      <div
-        ref={containerRef}
-        className="flex h-full min-h-[320px] flex-col items-center justify-center gap-2 p-6 text-center text-xs text-slate-500"
-      >
-        <div className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-teal-700" />
-        <span>Rendering circular pages...</span>
-      </div>
-    );
-  }
-
-  if (error || !pdfDoc) {
-    return (
-      <div
-        ref={containerRef}
-        className="flex h-full min-h-[320px] flex-col items-center justify-center gap-3 p-6 text-center"
-      >
-        <AlertCircle className="h-6 w-6 text-amber-600" />
-        <p className="max-w-sm text-xs leading-relaxed text-slate-600">
-          {error || 'Could not render this PDF inline.'}
-        </p>
-        {externalUrl && (
-          <a
-            href={externalUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800"
-          >
-            Open original PDF in new tab
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
-        )}
-      </div>
-    );
-  }
-
-  const targetWidth = Math.max(260, (containerWidth || 560) - 24) * zoom;
+  const effectiveWidth = containerWidth > 0 ? containerWidth : 560;
+  const targetWidth = Math.max(260, effectiveWidth - 24) * zoom;
   const pageNumbers = Array.from({ length: pageCount }, (_, i) => i + 1);
 
   return (
-    <div ref={containerRef} className="min-h-full space-y-3 p-3">
-      {pageNumbers.map((pageNum) => (
-        <PdfPageCanvas
-          key={`${url}-p${pageNum}`}
-          pdfDoc={pdfDoc}
-          pageNumber={pageNum}
-          totalPages={pageCount}
-          targetWidth={targetWidth}
-        />
-      ))}
+    <div ref={containerRef} className="min-h-full w-full">
+      {loading ? (
+        <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-2 p-6 text-center text-xs text-slate-500">
+          <div className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-teal-700" />
+          <span>Rendering circular pages...</span>
+        </div>
+      ) : error || !pdfDoc ? (
+        <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-3 p-6 text-center">
+          <AlertCircle className="h-6 w-6 text-amber-600" />
+          <p className="max-w-sm text-xs leading-relaxed text-slate-600">
+            {error || 'Could not render this PDF inline.'}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Retry preview
+              </button>
+            )}
+            {externalUrl && (
+              <a
+                href={externalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800"
+              >
+                Open original PDF in new tab
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="w-fit min-w-full space-y-3 p-3 mx-auto">
+          {pageNumbers.map((pageNum) => (
+            <PdfPageCanvas
+              key={`${pageCount}-${url || 'bytes'}-p${pageNum}`}
+              pdfDoc={pdfDoc}
+              pageNumber={pageNum}
+              totalPages={pageCount}
+              targetWidth={targetWidth}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -168,11 +193,13 @@ function PdfPageCanvas({
 }: PdfPageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [rendering, setRendering] = useState(true);
+  const [pageError, setPageError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     let renderTask: pdfjsLib.RenderTask | null = null;
     setRendering(true);
+    setPageError(null);
 
     (async () => {
       try {
@@ -182,29 +209,38 @@ function PdfPageCanvas({
         if (!canvas) return;
 
         const baseViewport = page.getViewport({ scale: 1 });
-        const cssScale = Math.max(0.4, Math.min(3.5, targetWidth / baseViewport.width));
+        const cssScale = Math.max(0.35, Math.min(4, targetWidth / baseViewport.width));
         const outputScale = Math.min(window.devicePixelRatio || 1, 2);
         const viewport = page.getViewport({ scale: cssScale });
 
-        canvas.width = Math.floor(viewport.width * outputScale);
-        canvas.height = Math.floor(viewport.height * outputScale);
+        canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
+        canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
         canvas.style.width = `${Math.floor(viewport.width)}px`;
         canvas.style.height = `${Math.floor(viewport.height)}px`;
 
         const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
+        if (!ctx) {
+          throw new Error('Canvas 2D context is unavailable.');
+        }
+
+        // In pdfjs-dist v5/v6, pass HiDPI scaling via transform (not ctx.setTransform)
+        const transform =
+          outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
 
         renderTask = page.render({
           canvas,
           canvasContext: ctx,
           viewport,
+          transform,
         });
         await renderTask.promise;
         if (!cancelled) setRendering(false);
       } catch (err: any) {
         if (err?.name === 'RenderingCancelledException') return;
-        if (!cancelled) setRendering(false);
+        if (!cancelled) {
+          setPageError(err?.message || `Could not draw page ${pageNumber}.`);
+          setRendering(false);
+        }
       }
     })();
 
@@ -229,9 +265,15 @@ function PdfPageCanvas({
       )}
       <div className="relative rounded border border-slate-200 bg-white shadow-xs">
         <canvas ref={canvasRef} className="block rounded" />
-        {rendering && (
-          <div className="absolute inset-0 flex items-center justify-center rounded bg-white/70">
+        {rendering && !pageError && (
+          <div className="absolute inset-0 flex min-h-[120px] items-center justify-center rounded bg-white/75">
             <div className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-teal-700" />
+          </div>
+        )}
+        {pageError && (
+          <div className="flex min-h-[120px] min-w-[260px] flex-col items-center justify-center gap-1.5 p-4 text-center text-xs text-amber-800">
+            <AlertCircle className="h-4 w-4" />
+            <span>{pageError}</span>
           </div>
         )}
       </div>

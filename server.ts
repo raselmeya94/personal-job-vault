@@ -1194,6 +1194,17 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
     }
   });
 
+  // Serve PDF.js CMap & standard font tables locally (zero external CDN needed for Bangla/CID PDFs)
+  const pdfjsDir = path.resolve(__dirname, 'node_modules', 'pdfjs-dist');
+  const cmapsDir = path.join(pdfjsDir, 'cmaps');
+  const standardFontsDir = path.join(pdfjsDir, 'standard_fonts');
+  if (fs.existsSync(cmapsDir)) {
+    app.use('/pdfjs/cmaps', express.static(cmapsDir, { maxAge: '7d' }));
+  }
+  if (fs.existsSync(standardFontsDir)) {
+    app.use('/pdfjs/standard_fonts', express.static(standardFontsDir, { maxAge: '7d' }));
+  }
+
   // Mount Vite in development, serve static dist in production
   const isProduction = process.env.NODE_ENV === 'production';
   if (!isProduction) {
@@ -1206,7 +1217,15 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
+      app.use(
+        express.static(distPath, {
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('.mjs')) {
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            }
+          },
+        })
+      );
       app.get('*', (req: Request, res: Response) => {
         if (req.path.startsWith('/api/')) {
           res.status(404).json({ error: 'Not found' });
