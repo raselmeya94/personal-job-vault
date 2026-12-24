@@ -1286,7 +1286,10 @@ function evaluateRowAlert(row, nowMs) {
     status !== 'Expired' &&
     (status === 'Applied - Payment Pending' || paymentStatus === 'Pending' || Boolean(appliedAt))
   ) {
-    const anchorStr = appliedAt;
+    const userId = String(row[16] || '').trim();
+    const notes = String(row[18] || '');
+    const hasProof = Boolean(userId) || /Applicant Copy|Fee Deadline|Application Document|drive\.google\.com/i.test(notes);
+    const anchorStr = hasProof ? appliedAt : '';
     if (anchorStr) {
       const anchorMs = new Date(anchorStr).getTime();
       if (!Number.isNaN(anchorMs)) {
@@ -2320,7 +2323,10 @@ function getPaymentCountdown(row) {
     return null;
   }
   if (status !== 'Applied - Payment Pending' && pay !== 'Pending' && !appliedAt) return null;
-  if (!appliedAt) return null;
+  const userId = String(row[16] || '').trim();
+  const notes = String(row[18] || '');
+  const hasProof = Boolean(userId) || /Applicant Copy|Fee Deadline|Application Document|drive\.google\.com/i.test(notes);
+  if (!hasProof || !appliedAt) return null;
   const anchor = new Date(appliedAt).getTime();
   if (Number.isNaN(anchor)) return null;
   const diffMs = anchor + PAYMENT_WINDOW_HOURS * 3600000 - Date.now();

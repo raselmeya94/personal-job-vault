@@ -361,8 +361,19 @@ export function getStudyingUrgencyStyle(
   };
 }
 
+export function hasConfirmedApplicationProof(
+  job: Pick<JobRecord, 'notes' | 'userId'>
+): boolean {
+  const hasUid = Boolean((job.userId || '').trim());
+  const hasDoc = /Applicant Copy|Fee Deadline|Application Document|drive\.google\.com/i.test(
+    job.notes || ''
+  );
+  return hasUid || hasDoc;
+}
+
 export function getPaymentWindowInfo(
-  job: Pick<JobRecord, 'status' | 'paymentStatus' | 'appliedAt' | 'updatedAt' | 'endDate'>,
+  job: Pick<JobRecord, 'status' | 'paymentStatus' | 'appliedAt' | 'updatedAt' | 'endDate'> &
+    Partial<Pick<JobRecord, 'notes' | 'userId'>>,
   nowMs = Date.now()
 ): PaymentWindowInfo | null {
   const effectiveStatus = getEffectiveStatus(job, nowMs);
@@ -383,6 +394,15 @@ export function getPaymentWindowInfo(
     Boolean(job.appliedAt.trim());
 
   if (!needsPaymentCountdown) return null;
+
+  // Never show a fake timer on jobs scraped without an Unpaid PDF or User ID
+  if (
+    job.notes !== undefined &&
+    job.userId !== undefined &&
+    !hasConfirmedApplicationProof({ notes: job.notes, userId: job.userId })
+  ) {
+    return null;
+  }
 
   const anchorStr = job.appliedAt.trim();
   if (!anchorStr) return null;

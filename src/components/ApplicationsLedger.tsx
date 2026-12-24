@@ -37,6 +37,7 @@ import {
   getEffectiveStatus,
   getPaymentWindowInfo,
   getStudyingUrgencyStyle,
+  hasConfirmedApplicationProof,
   isLockedExpired,
   isPaidOrBeyondStage,
   normalizePasswordValue,
@@ -1116,6 +1117,12 @@ export function ApplicationsLedger({
                               placeholder="Auto-filled from Unpaid PDF (or enter manually)"
                               className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                             />
+                            {editingJob.status === 'Applied - Payment Pending' &&
+                              !hasConfirmedApplicationProof(editingJob) && (
+                                <span className="mt-1 block text-[11px] text-amber-700">
+                                  72h countdown stays paused until you upload the Unpaid PDF or add your User ID.
+                                </span>
+                              )}
                           </label>
 
                           <label className="block sm:col-span-2">
