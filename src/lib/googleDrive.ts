@@ -249,6 +249,26 @@ export function mergeDriveNotes(
   return [...kept, ...added].join('\n');
 }
 
+export function stripDriveNotes(
+  existingNotes: string,
+  prefixesToRemove: string[]
+): string {
+  const removeSet = new Set(prefixesToRemove.map((p) => p.trim().toLowerCase()).filter(Boolean));
+  if (!removeSet.size) return existingNotes;
+  return (existingNotes || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((line) => {
+      if (!line) return false;
+      const lower = line.toLowerCase();
+      for (const p of removeSet) {
+        if (lower.startsWith(`${p}:`)) return false;
+      }
+      return true;
+    })
+    .join('\n');
+}
+
 export function extractDriveFileId(url: string): string | null {
   if (!url) return null;
   const pathMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);

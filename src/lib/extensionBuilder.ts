@@ -68,7 +68,7 @@ function buildManifest(options: ExtensionBuildOptions) {
   const manifest: Record<string, any> = {
     manifest_version: 3,
     name: 'JobVault — Personal Job Tracker',
-    version: '1.8.2',
+    version: '1.8.4',
     description:
       'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, 2-stage background circular extraction, quick Applicant Copy / Admit Card Drive upload with auto stage upgrade, autofill portals, admit-card keys, and 72-hour unpaid payment alerts.',
     permissions: [
@@ -431,6 +431,12 @@ function buildPopupHtml(): string {
                 <label>User ID <input id="docUserId" type="text" placeholder="e.g. ZKGW2VDL" /></label>
                 <label>Applied At <input id="docAppliedAt" type="text" placeholder="ISO / BST time" /></label>
               </div>
+              <div id="docPasswordWrap" class="hidden">
+                <label>Password / Key * (required for Paid)
+                  <input id="docPassword" type="text" placeholder="Enter password received after payment" />
+                </label>
+                <div id="docPasswordHint" class="field-hint error hidden"></div>
+              </div>
             </div>
             <div id="docStoredBox" class="doc-stored hidden mt-sm"></div>
             <div id="docValidationBox" class="doc-val-box hidden mt-sm">
@@ -486,7 +492,19 @@ function buildPopupHtml(): string {
             <input id="keyTxId" type="text" placeholder="Optional reference number" />
             <div class="two-col mt-sm">
               <label>User ID <input id="keyUserId" type="text" placeholder="Admit login ID" /></label>
-              <label>Password / Key <input id="keyPassword" type="text" placeholder="Admit password" /></label>
+              <label><span id="keyPasswordLabel">Password / Key</span> <input id="keyPassword" type="text" placeholder="Issued only after payment" /></label>
+            </div>
+            <div id="keyPasswordHint" class="field-hint hidden"></div>
+            <div id="keyRollbackBox" class="doc-val-box err hidden mt-sm">
+              <strong id="keyRollbackTitle" style="display:block;margin-bottom:4px;">Backward Rollback Detected</strong>
+              <ul id="keyRollbackList" class="doc-val-list"></ul>
+              <button id="keyRollbackCancelBtn" class="doc-mini-btn mt-sm" type="button">Cancel rollback (keep current status)</button>
+              <label class="checkbox-row mt-sm" style="align-items:flex-start;">
+                <input id="keyRollbackAck" type="checkbox" />
+                <span>I understand affected Google Drive PDF(s) will be moved to Trash and saved credentials/timer will be cleared.</span>
+              </label>
+              <label class="field-label mt-sm" for="keyRollbackWord">Type ROLLBACK to unlock</label>
+              <input id="keyRollbackWord" type="text" placeholder="Type ROLLBACK" />
             </div>
             <button id="updateKeyBtn" class="btn-primary full mt" type="button">Save Payment &amp; Credentials</button>
           </div>
@@ -801,6 +819,17 @@ input:focus, select:focus, textarea:focus {
   color: #b45309;
 }
 .field-hint.error { color: #b91c1c; }
+.field-hint.muted { color: #64748b; }
+input:disabled {
+  background: #f1f5f9;
+  color: #94a3b8;
+  border-color: #e2e8f0;
+  cursor: not-allowed;
+}
+input.input-err {
+  border-color: #dc2626 !important;
+  background: #fef2f2 !important;
+}
 .source-pill {
   margin-top: 8px;
   padding: 5px 8px;
@@ -2716,6 +2745,197 @@ function findBestJobIndexForDoc(ext) {
   return bestIdx;
 }
 
+function isPaidOrBeyondStage(status, paymentStatus) {
+  return paymentStatus === 'Paid' || status === 'Paid & Confirmed' || status === 'Admit Card Ready' || status === 'Exam Done';
+}
+
+function normalizePasswordValue(raw) {
+  const trimmed = String(raw || '').trim();
+  return /^(n\\/?a|none|-+)$/i.test(trimmed) ? '' : trimmed;
+}
+
+function getStageRank(status) {
+  if (status === 'Studying') return 0;
+  if (status === 'Applied - Payment Pending') return 1;
+  if (status === 'Paid & Confirmed') return 2;
+  if (status === 'Admit Card Ready') return 3;
+  if (status === 'Exam Done') return 4;
+  if (status === 'Expired') return -1;
+  return 0;
+}
+
+function stripDocNotes(existingNotes, prefixes) {
+  const removeSet = new Set((prefixes || []).map((p) => String(p || '').trim().toLowerCase()).filter(Boolean));
+  if (!removeSet.size) return String(existingNotes || '');
+  return String(existingNotes || '')
+    .split(/\\r?\\n/)
+    .map((l) => l.trim())
+    .filter((line) => {
+      if (!line) return false;
+      const lower = line.toLowerCase();
+      for (const p of removeSet) {
+        if (lower.startsWith(p + ':')) return false;
+      }
+      return true;
+    })
+    .join('\\n');
+}
+
+function analyzeKeyRollback(prevRow, nextStatus) {
+  if (!prevRow) return null;
+  const fromStatus = String(prevRow[13] || 'Studying');
+  if (fromStatus === nextStatus) return null;
+  const fromRank = getStageRank(fromStatus);
+  const toRank = getStageRank(nextStatus);
+  const isBackward = fromRank >= 1 && toRank >= 0 && toRank < fromRank;
+  const isArchivingApplied = fromRank >= 1 && nextStatus === 'Expired';
+  if (!isBackward && !isArchivingApplied) return null;
+
+  const fileLinks = parseDocLinksFromNotes(prevRow[18] || '').filter((l) => l.kind !== 'folder');
+  let docsToTrash = [];
+  let prefixes = [];
+  let clearsUserId = false;
+  let clearsPassword = false;
+  let clearsTxId = false;
+  let clearsAppliedAt = false;
+
+  if (nextStatus === 'Studying' || nextStatus === 'Expired') {
+    docsToTrash = fileLinks;
+    prefixes = ['Applicant Copy (Unpaid)', 'Applicant Copy (Paid)', 'Admit Card', 'Application Document', 'Fee Deadline', 'Payment SMS', 'Exam Info'];
+    clearsUserId = Boolean(String(prevRow[16] || '').trim());
+    clearsPassword = Boolean(String(prevRow[17] || '').trim());
+    clearsTxId = Boolean(String(prevRow[15] || '').trim());
+    clearsAppliedAt = Boolean(String(prevRow[20] || '').trim());
+  } else if (nextStatus === 'Applied - Payment Pending') {
+    docsToTrash = fileLinks.filter((l) => l.kind === 'paid' || l.kind === 'admit');
+    prefixes = ['Applicant Copy (Paid)', 'Admit Card', 'Exam Info'];
+    clearsPassword = Boolean(String(prevRow[17] || '').trim());
+    clearsTxId = Boolean(String(prevRow[15] || '').trim());
+  } else if (nextStatus === 'Paid & Confirmed') {
+    docsToTrash = fileLinks.filter((l) => l.kind === 'admit');
+    prefixes = ['Admit Card', 'Exam Info'];
+  }
+
+  const consequences = [];
+  if (docsToTrash.length) {
+    consequences.push('Moves ' + docsToTrash.length + ' PDF(s) (' + docsToTrash.map((d) => d.label).join(', ') + ') to Google Drive Trash and unlinks them.');
+  }
+  if (clearsUserId) consequences.push('Clears saved User ID "' + String(prevRow[16]).trim() + '".');
+  if (clearsTxId) consequences.push('Clears saved Payment Ref / TxID "' + String(prevRow[15]).trim() + '".');
+  if (clearsPassword) consequences.push('Clears saved post-payment Password / Key.');
+  if (clearsAppliedAt) consequences.push('Clears Applied Timestamp (stops/resets 72h alert timer).');
+  if (!consequences.length) consequences.push('Moves this application backward from "' + fromStatus + '" to "' + nextStatus + '".');
+
+  return {
+    fromStatus,
+    toStatus: nextStatus,
+    docsToTrash,
+    prefixes,
+    clearsUserId,
+    clearsPassword,
+    clearsTxId,
+    clearsAppliedAt,
+    consequences,
+  };
+}
+
+function syncKeyRollbackUi() {
+  const idx = $('jobSelect').value;
+  const item = idx !== '' ? loadedJobs[Number(idx)] : null;
+  const box = $('keyRollbackBox');
+  const title = $('keyRollbackTitle');
+  const list = $('keyRollbackList');
+  const btn = $('updateKeyBtn');
+  if (!item) {
+    box.classList.add('hidden');
+    btn.textContent = 'Save Payment & Credentials';
+    btn.disabled = false;
+    return null;
+  }
+  const impact = analyzeKeyRollback(item.row, $('keyStatus').value);
+  if (!impact) {
+    box.classList.add('hidden');
+    $('keyRollbackAck').checked = false;
+    $('keyRollbackWord').value = '';
+    btn.textContent = 'Save Payment & Credentials';
+    btn.disabled = false;
+    return null;
+  }
+  title.textContent = 'Super-Admin Rollback Guard: ' + impact.fromStatus + ' → ' + impact.toStatus;
+  list.textContent = '';
+  impact.consequences.forEach((line) => {
+    const li = document.createElement('li');
+    li.textContent = line;
+    list.appendChild(li);
+  });
+  box.classList.remove('hidden');
+  const ready = $('keyRollbackAck').checked && $('keyRollbackWord').value.trim().toUpperCase() === 'ROLLBACK';
+  btn.disabled = !ready;
+  btn.textContent = impact.docsToTrash.length ? 'Trash PDFs & Confirm Rollback' : 'Confirm Rollback';
+  return impact;
+}
+
+function syncDocPasswordUi() {
+  const nextStatus = $('docNextStatus').value;
+  const nextPayment = $('docNextPayment').value;
+  const paidStage = isPaidOrBeyondStage(nextStatus, nextPayment);
+  const wrap = $('docPasswordWrap');
+  const input = $('docPassword');
+  const hint = $('docPasswordHint');
+  const pwd = normalizePasswordValue(input.value);
+  if (paidStage || pwd) {
+    wrap.classList.remove('hidden');
+  } else {
+    wrap.classList.add('hidden');
+  }
+  const missingPwd = paidStage && !pwd;
+  const earlyPwd = !paidStage && Boolean(pwd);
+  input.classList.toggle('input-err', missingPwd || earlyPwd);
+  if (missingPwd) {
+    hint.textContent = 'You only get the password after payment — enter it before moving to Paid / Admit Card.';
+    hint.classList.remove('hidden');
+  } else if (earlyPwd) {
+    hint.textContent = 'Password cannot be saved before payment. Mark Paid first or clear it.';
+    hint.classList.remove('hidden');
+  } else {
+    hint.classList.add('hidden');
+  }
+}
+
+function syncKeyPasswordUi() {
+  const nextStatus = $('keyStatus').value;
+  const nextPayment = $('keyPayment').value;
+  const paidStage = isPaidOrBeyondStage(nextStatus, nextPayment);
+  const input = $('keyPassword');
+  const label = $('keyPasswordLabel');
+  const hint = $('keyPasswordHint');
+  const raw = input.value;
+  const pwd = normalizePasswordValue(raw);
+  const lockInput = !paidStage && !raw.trim();
+
+  input.disabled = lockInput;
+  input.placeholder = paidStage ? 'Required — post-payment password' : 'Issued only after payment';
+  label.textContent = paidStage ? 'Password / Key * (Paid)' : 'Password / Key (after paid)';
+
+  const missingPwd = paidStage && !pwd;
+  const earlyPwd = !paidStage && Boolean(pwd);
+  input.classList.toggle('input-err', !lockInput && (missingPwd || earlyPwd));
+
+  hint.classList.remove('error', 'muted', 'hidden');
+  if (!paidStage && !earlyPwd) {
+    hint.textContent = 'Password unlocks once status/payment is marked Paid.';
+    hint.classList.add('muted');
+  } else if (missingPwd) {
+    hint.textContent = 'Password / Key is required before moving to Paid / next steps.';
+    hint.classList.add('error');
+  } else if (earlyPwd) {
+    hint.textContent = 'Remove password or mark status as Paid first.';
+    hint.classList.add('error');
+  } else {
+    hint.classList.add('hidden');
+  }
+}
+
 function evaluateDocValidation() {
   const idxVal = $('docJobSelect').value;
   const selectedIdx = idxVal !== '' ? Number(idxVal) : -1;
@@ -2723,6 +2943,15 @@ function evaluateDocValidation() {
   const userId = $('docUserId').value.trim().toUpperCase();
   const extractedUid = String(extractedDocInfo?.userId || '').trim().toUpperCase();
   const appliedAt = $('docAppliedAt').value.trim();
+  const nextStatus = $('docNextStatus').value;
+  const nextPayment = $('docNextPayment').value;
+  const docPwd = normalizePasswordValue($('docPassword').value);
+  const isPaidStage = isPaidOrBeyondStage(nextStatus, nextPayment);
+  const missingPaidPassword = isPaidStage && !docPwd;
+  const earlyPassword = !isPaidStage && Boolean(docPwd);
+  const stagePaymentConflict =
+    ((nextStatus === 'Paid & Confirmed' || nextStatus === 'Admit Card Ready') && nextPayment !== 'Paid') ||
+    (nextStatus === 'Applied - Payment Pending' && nextPayment === 'Paid');
 
   const bestIdx = extractedDocInfo ? findBestJobIndexForDoc(extractedDocInfo) : -1;
   const suggestedIdx = bestIdx >= 0 && bestIdx !== selectedIdx ? bestIdx : -1;
@@ -2746,6 +2975,7 @@ function evaluateDocValidation() {
   const hasHigherDoc = Boolean(selectedDocType === 'applicant_unpaid' && storedLinks.some((l) => l.kind === 'paid' || l.kind === 'admit'));
 
   const currStatus = item ? String(item.row?.[13] || 'Studying') : '';
+  const isBackwardDowngrade = Boolean(item && getStageRank(currStatus) >= 1 && getStageRank(nextStatus) >= 0 && getStageRank(nextStatus) < getStageRank(currStatus));
   const stageWarning = Boolean(
     item && selectedDocType === 'applicant_unpaid' && (hasHigherDoc || currStatus === 'Paid & Confirmed' || currStatus === 'Admit Card Ready' || currStatus === 'Exam Done')
   );
@@ -2764,6 +2994,12 @@ function evaluateDocValidation() {
     suggestedIdx,
     userId,
     extractedUid,
+    docPwd,
+    isPaidStage,
+    missingPaidPassword,
+    earlyPassword,
+    stagePaymentConflict,
+    isBackwardDowngrade,
     dupIdx,
     dupItem,
     existingRowUid,
@@ -2796,6 +3032,7 @@ function renderDocValidation() {
   const overrideCheck = $('docOverrideCheck');
   const overrideLabel = $('docOverrideLabel');
   const saveBtn = $('saveDocBtn');
+  syncDocPasswordUi();
   const v = evaluateDocValidation();
 
   storedBox.textContent = '';
@@ -2869,6 +3106,18 @@ function renderDocValidation() {
   if (v.paymentExpired) {
     lines.push('72-hour payment window may already be overdue based on timestamp.');
   }
+  if (v.isBackwardDowngrade) {
+    lines.push('Cannot roll back from "' + v.currStatus + '" to "' + $('docNextStatus').value + '" inside the upload box. Use Payment & admit-card keys (Super-Admin Rollback Guard).');
+  }
+  if (v.stagePaymentConflict) {
+    lines.push('Status and Payment do not match — Paid & Confirmed / Admit Card Ready requires Payment = Paid, and Applied - Payment Pending cannot be Paid.');
+  }
+  if (v.missingPaidPassword) {
+    lines.push('Password / Key is required before moving to "' + $('docNextStatus').value + '" (Paid). Enter the post-payment password above.');
+  }
+  if (v.earlyPassword) {
+    lines.push('Password / Key cannot be saved before payment is completed. Mark status as Paid first or clear it.');
+  }
   if (v.timestampInvalid) {
     lines.push('Invalid timestamp format (use ISO e.g. 2026-12-23T15:09:48+06:00).');
   }
@@ -2891,6 +3140,7 @@ function renderDocValidation() {
       const stage = suggestDocStage(selectedDocType, loadedJobs[v.suggestedIdx].row);
       $('docNextStatus').value = stage.status;
       $('docNextPayment').value = stage.payment;
+      $('docPassword').value = loadedJobs[v.suggestedIdx].row?.[17] || '';
       if (extractedDocInfo?.userId) { $('docUserId').value = extractedDocInfo.userId; docUserIdChoice = 'pdf'; }
       updateDocPathPreview();
       renderDocValidation();
@@ -2966,7 +3216,7 @@ function renderDocValidation() {
     box.classList.add('hidden');
   } else {
     box.classList.remove('hidden', 'ok', 'info', 'warn', 'err');
-    if (v.isPostMismatch || v.dupItem || v.rowUidConflict || v.timestampInvalid) box.classList.add('err');
+    if (v.isPostMismatch || v.dupItem || v.rowUidConflict || v.timestampInvalid || v.missingPaidPassword || v.earlyPassword || v.stagePaymentConflict || v.isBackwardDowngrade) box.classList.add('err');
     else if (v.isDuplicateDoc || v.stageWarning || v.orgMismatch || v.paymentExpired || v.postMatch.level === 'partial' || v.pdfUidDiffers) box.classList.add('warn');
     else if (v.hasUidCorrection || v.studyingJump) box.classList.add('info');
     else box.classList.add('ok');
@@ -2988,7 +3238,7 @@ function renderDocValidation() {
   const blockedUid = Boolean(v.dupItem);
   const blockedConflict = v.rowUidConflict && !overrideCheck.checked;
 
-  saveBtn.disabled = v.timestampInvalid || blockedWrong || blockedDup || blockedUid || blockedConflict;
+  saveBtn.disabled = v.timestampInvalid || v.missingPaidPassword || v.earlyPassword || v.stagePaymentConflict || v.isBackwardDowngrade || blockedWrong || blockedDup || blockedUid || blockedConflict;
   if (v.isDuplicateDoc && docDuplicateAction === 'replace') saveBtn.textContent = 'Replace PDF & Update Job';
   else if (v.isCorrectingUid) saveBtn.textContent = 'Save & Correct User ID';
   else saveBtn.textContent = 'Save to Drive & Update Job';
@@ -3129,6 +3379,9 @@ function resetDocUploader() {
   $('docDropSub').textContent = 'Auto-reads User ID, apply time & stage · Max 14 MB';
   docDuplicateAction = 'undecided';
   docUserIdChoice = 'pdf';
+  $('docPassword').value = '';
+  $('docPasswordWrap').classList.add('hidden');
+  $('docPasswordHint').classList.add('hidden');
   $('docReviewBox').classList.add('hidden');
   $('docStoredBox').classList.add('hidden');
   $('docValidationBox').classList.add('hidden');
@@ -3981,6 +4234,7 @@ async function init() {
       const stage = suggestDocStage(selectedDocType, item.row);
       $('docNextStatus').value = stage.status;
       $('docNextPayment').value = stage.payment;
+      $('docPassword').value = item.row?.[17] || '';
       if (extractedDocInfo?.userId) {
         $('docUserId').value = extractedDocInfo.userId;
         docUserIdChoice = 'pdf';
@@ -3992,6 +4246,16 @@ async function init() {
     updateDocPathPreview();
     renderDocValidation();
   });
+
+  $('docNextStatus').addEventListener('change', () => {
+    const s = $('docNextStatus').value;
+    if (s === 'Studying') $('docNextPayment').value = 'Unpaid';
+    else if (s === 'Applied - Payment Pending' && $('docNextPayment').value === 'Unpaid') $('docNextPayment').value = 'Pending';
+    else if (s === 'Paid & Confirmed' || s === 'Admit Card Ready') $('docNextPayment').value = 'Paid';
+    renderDocValidation();
+  });
+  $('docNextPayment').addEventListener('change', renderDocValidation);
+  $('docPassword').addEventListener('input', renderDocValidation);
 
   $('docUserId').addEventListener('input', () => {
     $('docOverrideCheck').checked = false;
@@ -4054,6 +4318,7 @@ async function init() {
       }
       const matchedRow = bestIdx >= 0 ? loadedJobs[bestIdx].row : null;
       $('docUserId').value = ext.userId || (matchedRow?.[16] || '');
+      $('docPassword').value = matchedRow?.[17] || '';
       $('docAppliedAt').value = ext.appliedAt || (matchedRow?.[20] || new Date().toISOString());
 
       const stage = suggestDocStage(selectedDocType, matchedRow);
@@ -4071,9 +4336,11 @@ async function init() {
         showFeedback('docFeedback', 'docMsg', 'Wrong PDF detected for this job. Switch to the matching job or pick another PDF.', 'error');
       } else if (valRes.isDuplicateDoc) {
         showFeedback('docFeedback', 'docMsg', 'A copy of this document is already stored. Choose Keep existing or Replace.', 'warning');
+      } else if (valRes.missingPaidPassword) {
+        showFeedback('docFeedback', 'docMsg', 'Enter the post-payment Password / Key before saving Paid / Admit Card status.', 'warning');
       } else if (valRes.hasUidCorrection) {
         showFeedback('docFeedback', 'docMsg', 'Same job post — User ID mismatch detected. Review correction option above.');
-      } else if (valRes.dupItem || valRes.rowUidConflict) {
+      } else if (valRes.dupItem || valRes.rowUidConflict || valRes.stagePaymentConflict) {
         showFeedback('docFeedback', 'docMsg', 'Review the conflict in the Ledger validation box above before saving.', 'warning');
       } else {
         showFeedback('docFeedback', 'docMsg', 'Details validated! Confirm the matched job and click Save to Drive & Update Job.');
@@ -4116,6 +4383,22 @@ async function init() {
       showFeedback('docFeedback', 'docMsg', 'User ID ' + valRes.userId + ' is already saved on another Ledger row.', 'error');
       return;
     }
+    if (valRes.isBackwardDowngrade) {
+      showFeedback('docFeedback', 'docMsg', 'Cannot downgrade status here. Use Payment & admit-card keys for a protected rollback.', 'error');
+      return;
+    }
+    if (valRes.stagePaymentConflict) {
+      showFeedback('docFeedback', 'docMsg', 'Status and Payment status do not match. Fix them before saving.', 'error');
+      return;
+    }
+    if (valRes.missingPaidPassword) {
+      showFeedback('docFeedback', 'docMsg', 'Password / Key is required before moving to Paid / Admit Card status.', 'error');
+      return;
+    }
+    if (valRes.earlyPassword) {
+      showFeedback('docFeedback', 'docMsg', 'Password / Key cannot be saved before payment is completed.', 'error');
+      return;
+    }
     if (valRes.timestampInvalid) {
       showFeedback('docFeedback', 'docMsg', 'Invalid application timestamp format. Please fix it before saving.', 'error');
       return;
@@ -4126,6 +4409,7 @@ async function init() {
     }
     const item = loadedJobs[Number(idxVal)];
     const userId = $('docUserId').value.trim();
+    const docPassword = $('docPassword').value.trim();
     const appliedAt = $('docAppliedAt').value.trim() || item.row[20] || new Date().toISOString();
     const nextStatus = $('docNextStatus').value;
     const nextPayment = $('docNextPayment').value;
@@ -4173,6 +4457,7 @@ async function init() {
       updatedRow[13] = nextStatus;
       updatedRow[14] = nextPayment;
       if (userId) updatedRow[16] = userId;
+      if (valRes.isPaidStage && docPassword) updatedRow[17] = docPassword;
       updatedRow[18] = mergeDriveNotes(updatedRow[18], noteUpdates);
       updatedRow[19] = nowIso;
       if (nextStatus === 'Applied - Payment Pending' || nextStatus === 'Paid & Confirmed' || nextStatus === 'Admit Card Ready' || !updatedRow[20]) {
@@ -4225,6 +4510,10 @@ async function init() {
     $('keyTxId').value = r[15] || '';
     $('keyUserId').value = r[16] || '';
     $('keyPassword').value = r[17] || '';
+    $('keyRollbackAck').checked = false;
+    $('keyRollbackWord').value = '';
+    syncKeyPasswordUi();
+    syncKeyRollbackUi();
     const timer = getPaymentCountdown(r);
     const timerBox = $('keyTimerBox');
     if (timer) {
@@ -4237,24 +4526,141 @@ async function init() {
     $('keyForm').classList.remove('hidden');
   });
 
+  $('keyStatus').addEventListener('change', () => {
+    const nextStatus = $('keyStatus').value;
+    if (nextStatus === 'Studying' || nextStatus === 'Expired') {
+      $('keyPayment').value = 'Unpaid';
+    } else if (nextStatus === 'Applied - Payment Pending' && $('keyPayment').value === 'Unpaid') {
+      $('keyPayment').value = 'Pending';
+    } else if (nextStatus === 'Paid & Confirmed' || nextStatus === 'Admit Card Ready') {
+      $('keyPayment').value = 'Paid';
+    }
+    syncKeyPasswordUi();
+    syncKeyRollbackUi();
+  });
+  $('keyPayment').addEventListener('change', () => {
+    syncKeyPasswordUi();
+    syncKeyRollbackUi();
+  });
+  $('keyPassword').addEventListener('input', syncKeyPasswordUi);
+  $('keyRollbackAck').addEventListener('change', syncKeyRollbackUi);
+  $('keyRollbackWord').addEventListener('input', syncKeyRollbackUi);
+  $('keyRollbackCancelBtn').addEventListener('click', () => {
+    const idx = $('jobSelect').value;
+    const item = idx !== '' ? loadedJobs[Number(idx)] : null;
+    if (!item) return;
+    $('keyStatus').value = item.row[13] || 'Studying';
+    $('keyPayment').value = item.row[14] || 'Unpaid';
+    $('keyRollbackAck').checked = false;
+    $('keyRollbackWord').value = '';
+    syncKeyPasswordUi();
+    syncKeyRollbackUi();
+  });
+
   $('updateKeyBtn').addEventListener('click', async () => {
     const idx = $('jobSelect').value;
     if (idx === '') return;
     const item = loadedJobs[Number(idx)];
     if (!item) return;
+    const nextStatus = $('keyStatus').value;
+    const nextPayment = $('keyPayment').value;
+    const rawUid = $('keyUserId').value.trim();
+    const uidNorm = /^(n\\/?a|none|-+)$/i.test(rawUid) ? '' : rawUid.toUpperCase();
+    const rawPwd = $('keyPassword').value.trim();
+    const pwdNorm = normalizePasswordValue(rawPwd);
+
+    if (rawUid && /\\s/.test(rawUid)) {
+      showFeedback('keysFeedback', 'keysMsg', 'User ID cannot contain spaces — enter only the ID code.', 'error');
+      return;
+    }
+    if (uidNorm.length >= 3) {
+      const dup = loadedJobs.find((j, jIdx) => jIdx !== Number(idx) && String(j.row?.[16] || '').trim().toUpperCase() === uidNorm);
+      if (dup) {
+        showFeedback('keysFeedback', 'keysMsg', 'User ID "' + uidNorm + '" already belongs to "' + (dup.row?.[2] || 'another job') + '".', 'error');
+        return;
+      }
+    }
+    if ((nextStatus === 'Paid & Confirmed' || nextStatus === 'Admit Card Ready') && nextPayment !== 'Paid') {
+      showFeedback('keysFeedback', 'keysMsg', 'Status is "' + nextStatus + '", so Payment must be "Paid".', 'error');
+      return;
+    }
+    if (nextStatus === 'Applied - Payment Pending' && nextPayment === 'Paid') {
+      showFeedback('keysFeedback', 'keysMsg', 'Payment is "Paid" while Status is still "Applied - Payment Pending". Change status to "Paid & Confirmed" or Payment to "Pending".', 'error');
+      return;
+    }
+
+    const paidStage = isPaidOrBeyondStage(nextStatus, nextPayment);
+    const prevPaidStage = isPaidOrBeyondStage(item.row[13] || 'Studying', item.row[14] || 'Unpaid');
+    const statusOrPaymentChanged = (item.row[13] || 'Studying') !== nextStatus || (item.row[14] || 'Unpaid') !== nextPayment;
+    const rollback = analyzeKeyRollback(item.row, nextStatus);
+
+    if (rollback) {
+      if (!$('keyRollbackAck').checked || $('keyRollbackWord').value.trim().toUpperCase() !== 'ROLLBACK') {
+        syncKeyRollbackUi();
+        showFeedback('keysFeedback', 'keysMsg', 'Check the rollback acknowledgement and type ROLLBACK to confirm.', 'error');
+        return;
+      }
+    }
+
+    if (paidStage && !pwdNorm && (!prevPaidStage || statusOrPaymentChanged)) {
+      syncKeyPasswordUi();
+      showFeedback('keysFeedback', 'keysMsg', 'Password / Key is required before moving to "' + nextStatus + '" (Paid). You only receive the password after payment.', 'error');
+      $('keyPassword').focus();
+      return;
+    }
+    if (!paidStage && pwdNorm && !(rollback && rollback.clearsPassword)) {
+      syncKeyPasswordUi();
+      showFeedback('keysFeedback', 'keysMsg', 'Password / Key cannot be saved before payment is completed. Mark status as Paid first or clear the password.', 'error');
+      return;
+    }
+
     const nowIso = new Date().toISOString();
     const updatedRow = [...item.row];
     while (updatedRow.length < HEADERS.length) updatedRow.push('');
-    const nextStatus = $('keyStatus').value;
-    const nextPayment = $('keyPayment').value;
-    updatedRow[13] = nextStatus;
-    updatedRow[14] = nextPayment;
-    updatedRow[15] = $('keyTxId').value.trim();
-    updatedRow[16] = $('keyUserId').value.trim();
-    updatedRow[17] = $('keyPassword').value.trim();
-    updatedRow[19] = nowIso;
-    if ((nextStatus === 'Applied - Payment Pending' || nextStatus === 'Paid & Confirmed') && !updatedRow[20]) {
-      updatedRow[20] = nowIso;
+    let trashedLabels = [];
+    let failedLabels = [];
+    if (rollback) {
+      $('updateKeyBtn').disabled = true;
+      for (const doc of rollback.docsToTrash) {
+        const fid = extractDriveFileId(doc.url);
+        if (!fid) { trashedLabels.push(doc.label); continue; }
+        const ok = await trashDriveFile(fid);
+        if (ok) trashedLabels.push(doc.label);
+        else failedLabels.push(doc.label);
+      }
+      const nextPayRollback = (nextStatus === 'Studying' || nextStatus === 'Expired')
+        ? 'Unpaid'
+        : nextStatus === 'Applied - Payment Pending'
+          ? 'Pending'
+          : nextStatus === 'Paid & Confirmed'
+            ? 'Paid'
+            : nextPayment;
+      updatedRow[13] = nextStatus;
+      updatedRow[14] = nextPayRollback;
+      updatedRow[15] = rollback.clearsTxId ? '' : $('keyTxId').value.trim();
+      updatedRow[16] = rollback.clearsUserId ? '' : rawUid;
+      updatedRow[17] = rollback.clearsPassword ? '' : rawPwd;
+      updatedRow[20] = rollback.clearsAppliedAt ? '' : updatedRow[20];
+      const cleanedNotes = stripDocNotes(updatedRow[18], rollback.prefixes);
+      const auditParts = [];
+      if (trashedLabels.length) auditParts.push('trashed ' + trashedLabels.join(', '));
+      if (rollback.clearsUserId) auditParts.push('cleared User ID');
+      if (rollback.clearsPassword) auditParts.push('cleared Password');
+      if (rollback.clearsTxId) auditParts.push('cleared TxID');
+      if (rollback.clearsAppliedAt) auditParts.push('cleared Applied At');
+      const auditLine = 'Rollback (' + nowIso.slice(0, 10) + '): ' + rollback.fromStatus + ' -> ' + rollback.toStatus + (auditParts.length ? ' (' + auditParts.join(', ') + ')' : '');
+      updatedRow[18] = cleanedNotes ? cleanedNotes + '\\n' + auditLine : auditLine;
+      updatedRow[19] = nowIso;
+    } else {
+      updatedRow[13] = nextStatus;
+      updatedRow[14] = nextPayment;
+      updatedRow[15] = $('keyTxId').value.trim();
+      updatedRow[16] = rawUid;
+      updatedRow[17] = rawPwd;
+      updatedRow[19] = nowIso;
+      if ((nextStatus === 'Applied - Payment Pending' || nextStatus === 'Paid & Confirmed') && !updatedRow[20]) {
+        updatedRow[20] = nowIso;
+      }
     }
 
     try {
@@ -4266,9 +4672,26 @@ async function init() {
       item.row = updatedRow;
       await setStorage({ jobvaultCachedJobs: loadedJobs.map((x) => x.row) });
       updateStatsAndAlerts();
+      if (rollback) {
+        $('keyPayment').value = updatedRow[14];
+        $('keyTxId').value = updatedRow[15];
+        $('keyUserId').value = updatedRow[16];
+        $('keyPassword').value = updatedRow[17];
+        $('keyRollbackAck').checked = false;
+        $('keyRollbackWord').value = '';
+      }
+      syncKeyPasswordUi();
+      syncKeyRollbackUi();
       chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: false });
-      showFeedback('keysFeedback', 'keysMsg', nextPayment === 'Paid' ? 'Paid & keys saved! Payment alerts stopped.' : 'Updated row ' + item.rowNumber + ' in Google Sheets.');
+      if (rollback && failedLabels.length) {
+        showFeedback('keysFeedback', 'keysMsg', 'Rolled back to ' + nextStatus + ', but could not trash ' + failedLabels.join(', ') + ' in Drive. Remove it manually.', 'warning');
+      } else if (rollback) {
+        showFeedback('keysFeedback', 'keysMsg', trashedLabels.length ? 'Rolled back to ' + nextStatus + ' and moved ' + trashedLabels.join(', ') + ' to Drive Trash.' : 'Rolled back to ' + nextStatus + '.');
+      } else {
+        showFeedback('keysFeedback', 'keysMsg', nextPayment === 'Paid' ? 'Paid & keys saved! Payment alerts stopped.' : 'Updated row ' + item.rowNumber + ' in Google Sheets.');
+      }
     } catch (err) {
+      $('updateKeyBtn').disabled = false;
       showFeedback('keysFeedback', 'keysMsg', err.message, 'error');
     }
   });
@@ -4330,7 +4753,7 @@ document.addEventListener('DOMContentLoaded', init);
 
 function buildReadme(options: ExtensionBuildOptions): string {
   const dedicated = (options.chromeExtensionClientId || '').trim();
-  return `# JobVault Chrome Extension (v1.8.2)
+  return `# JobVault Chrome Extension (v1.8.4)
 
 Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, 2-stage background circular PDF extraction matching the web app, quick Applicant Copy / Admit Card upload into Google Drive (\`JobVault Documents/{Job Title}/\`) with automatic stage upgrade & 72h timer start/stop, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
 

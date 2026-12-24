@@ -28,7 +28,12 @@ import {
   type PaymentStatus,
 } from '../types';
 import { generateJobId } from '../lib/googleSheets';
-import { formatTime12h, parseScheduleDateTime } from '../lib/deadlines';
+import {
+  formatTime12h,
+  isPaidOrBeyondStage,
+  normalizePasswordValue,
+  parseScheduleDateTime,
+} from '../lib/deadlines';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
 import { notify, notifyError } from '../lib/notify';
 
@@ -763,6 +768,20 @@ export function ExtractCircularView({
     if (!draft.postName.trim()) {
       setError('Post name is required before saving to Google Sheets.');
       notify('warning', 'Post name is required', 'Enter the Job Post Name before saving to Google Sheets.');
+      return;
+    }
+    const paidDraft = isPaidOrBeyondStage(draft.status, draft.paymentStatus);
+    const normPwd = normalizePasswordValue(draft.password);
+    if (paidDraft && !normPwd) {
+      const msg = `Password / Key is required before saving as "${draft.status}" (Paid). You only receive the password after payment.`;
+      setError(msg);
+      notify('error', 'Password required for Paid', msg);
+      return;
+    }
+    if (!paidDraft && normPwd) {
+      const msg = 'Password / Key cannot be saved before payment is completed. Mark status as Paid first or clear the password.';
+      setError(msg);
+      notify('error', 'Password not allowed before Paid', msg);
       return;
     }
     setError(null);
@@ -1596,18 +1615,56 @@ export function ExtractCircularView({
                     />
                   </label>
 
-                  <label className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
-                      Password / Key (for admit card)
-                    </span>
-                    <input
-                      type="text"
-                      value={draft.password}
-                      onChange={(e) => updateDraft({ ...draft, password: e.target.value })}
-                      placeholder="Optional — update after payment"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                    />
-                  </label>
+                  {(() => {
+                    const paidDraft = isPaidOrBeyondStage(draft.status, draft.paymentStatus);
+                    const normPwd = normalizePasswordValue(draft.password);
+                    const missingPwd = paidDraft && !normPwd;
+                    const earlyPwd = !paidDraft && Boolean(normPwd);
+                    const lockPwd = !paidDraft && !draft.password.trim();
+                    return (
+                      <label className="block">
+                        <span className="mb-1 block text-xs font-medium text-slate-700">
+                          {paidDraft
+                            ? 'Password / Key * (required for Paid)'
+                            : 'Password / Key (after payment only)'}
+                        </span>
+                        <input
+                          type="text"
+                          value={draft.password}
+                          disabled={lockPwd}
+                          required={paidDraft}
+                          onChange={(e) => updateDraft({ ...draft, password: e.target.value })}
+                          placeholder={
+                            paidDraft
+                              ? 'Enter post-payment password'
+                              : 'Issued only after payment'
+                          }
+                          className={`w-full rounded-md border px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 ${
+                            lockPwd
+                              ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400'
+                              : missingPwd || earlyPwd
+                                ? 'border-red-400 bg-red-50/40 text-slate-900 focus:border-red-600 focus:ring-red-600/15'
+                                : 'border-slate-300 bg-white text-slate-900 focus:border-teal-700 focus:ring-teal-700/15'
+                          }`}
+                        />
+                        {!paidDraft && !earlyPwd && (
+                          <span className="mt-1 block text-[11px] text-slate-500">
+                            Unlocks once status/payment is Paid.
+                          </span>
+                        )}
+                        {missingPwd && (
+                          <span className="mt-1 block text-[11px] text-red-700">
+                            Required before saving Paid / Admit Card status.
+                          </span>
+                        )}
+                        {earlyPwd && (
+                          <span className="mt-1 block text-[11px] text-red-700">
+                            Clear password or mark status as Paid first.
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })()}
                 </>
               ) : null}
             </div>

@@ -22,7 +22,13 @@ import type {
   JobRecord,
   PaymentStatus,
 } from '../types';
-import { getEffectiveStatus, isLockedExpired, validateJobCrossCheck } from '../lib/deadlines';
+import {
+  getEffectiveStatus,
+  isLockedExpired,
+  isPaidOrBeyondStage,
+  normalizePasswordValue,
+  validateJobCrossCheck,
+} from '../lib/deadlines';
 import {
   findStoredDocForType,
   parseDriveLinksFromNotes,
@@ -39,6 +45,7 @@ export interface ApplicantCopySubmission {
   nextStatus: ApplicationStatus;
   nextPaymentStatus: PaymentStatus;
   userId: string;
+  password?: string;
   appliedAt: string;
   feeDeadline: string;
   paymentInstruction: string;
@@ -305,6 +312,7 @@ export function UploadApplicantCopyModal({
   const [selectedJobKey, setSelectedJobKey] = useState<string>('');
   const [autoMatchedKey, setAutoMatchedKey] = useState<string>('');
   const [userId, setUserId] = useState('');
+  const [password, setPassword] = useState('');
   const [appliedAt, setAppliedAt] = useState('');
   const [docType, setDocType] = useState<ApplicantDocumentType>('applicant_unpaid');
   const [nextStatus, setNextStatus] = useState<ApplicationStatus>('Applied - Payment Pending');
@@ -325,6 +333,7 @@ export function UploadApplicantCopyModal({
     setError(null);
     setExtracted(null);
     setUserId(initialJob?.userId || '');
+    setPassword(initialJob?.password || '');
     setAppliedAt(initialJob?.appliedAt || '');
     setDocType('applicant_unpaid');
     setSelectedJobKey(initialJob ? getJobKey(initialJob) : '');
@@ -363,9 +372,19 @@ export function UploadApplicantCopyModal({
       normalizedUid !== existingRowUid
   );
 
+  const isPaidUploadStage = isPaidOrBeyondStage(nextStatus, nextPaymentStatus);
+  const effectivePassword = isPaidUploadStage ? password : matchedJob?.password || password;
+  const missingPaidPassword = isPaidUploadStage && !normalizePasswordValue(password);
+
   const crossCheck = matchedJob
     ? validateJobCrossCheck(
-        { ...matchedJob, status: nextStatus, paymentStatus: nextPaymentStatus, userId },
+        {
+          ...matchedJob,
+          status: nextStatus,
+          paymentStatus: nextPaymentStatus,
+          userId,
+          password: effectivePassword,
+        },
         jobs,
         { previous: matchedJob, extractedDoc: extracted }
       )
@@ -434,6 +453,7 @@ export function UploadApplicantCopyModal({
         setUserId(job.userId);
         setUserIdChoice('ledger');
       }
+      setPassword(job.password || '');
     }
   };
 
@@ -525,7 +545,9 @@ export function UploadApplicantCopyModal({
       }
 
       const resolvedUid = ext.userId || chosen?.userId || '';
+      const resolvedPwd = chosen?.password || '';
       setUserId(resolvedUid);
+      setPassword(resolvedPwd);
       setUserIdChoice(ext.userId ? 'pdf' : 'ledger');
       setAppliedAt(ext.appliedAt || chosen?.appliedAt || new Date().toISOString());
 
@@ -537,7 +559,13 @@ export function UploadApplicantCopyModal({
         const pm = computePostNameMatch(ext, chosen.postName);
         const existingSame = findStoredDocForType(chosen.notes, ext.documentType);
         const check = validateJobCrossCheck(
-          { ...chosen, status: stage.status, paymentStatus: stage.paymentStatus, userId: resolvedUid },
+          {
+            ...chosen,
+            status: stage.status,
+            paymentStatus: stage.paymentStatus,
+            userId: resolvedUid,
+            password: resolvedPwd,
+          },
           jobs,
           { previous: chosen, extractedDoc: ext }
         );
@@ -546,7 +574,7 @@ export function UploadApplicantCopyModal({
         } else if (existingSame) {
           notify('warning', 'Duplicate PDF detected', `${existingSame.label} is already saved for "${chosen.postName}". Choose Keep existing or Replace.`);
         } else if (check.errors.length > 0) {
-          notify('error', 'User ID / Job mismatch', check.errors[0]);
+          notify('error', 'Action required before saving', check.errors[0]);
         } else if (check.warnings.length > 0) {
           notify('warning', 'Cross-check job & User ID', check.warnings[0]);
         }
@@ -596,6 +624,12 @@ export function UploadApplicantCopyModal({
       notify('error', 'Invalid timestamp', msg);
       return;
     }
+    if (missingPaidPassword) {
+      const msg = `Password / Key is required before moving to "${nextStatus}" (Paid). Enter the password received after payment.`;
+      setError(msg);
+      notify('error', 'Password required for Paid', msg);
+      return;
+    }
     if (crossCheck.errors.length > 0) {
       setError(crossCheck.errors[0]);
       notify('error', 'Cross-check failed', crossCheck.errors[0]);
@@ -610,6 +644,7 @@ export function UploadApplicantCopyModal({
       nextStatus,
       nextPaymentStatus,
       userId: userId.trim(),
+      password: isPaidUploadStage ? password.trim() : undefined,
       appliedAt: appliedAt.trim() || new Date().toISOString(),
       feeDeadline: extracted?.feeDeadline || '',
       paymentInstruction: extracted?.paymentInstruction || '',
@@ -1075,6 +1110,31 @@ export function UploadApplicantCopyModal({
                     <option value="unknown">Other Document</option>
                   </select>
                 </label>
+
+                {isPaidUploadStage && (
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Password / Key * (required for Paid / {nextStatus})
+                    </span>
+                    <input
+                      type="text"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                      placeholder="Enter password received after payment"
+                      className={`w-full rounded-md border px-3 py-2 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
+                        missingPaidPassword
+                          ? 'border-red-400 bg-red-50/40 focus:border-red-600 focus:ring-red-600/15'
+                          : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
+                      }`}
+                    />
+                    {missingPaidPassword && (
+                      <span className="mt-1 block text-[11px] text-red-700">
+                        You only get the password after payment — enter it before saving Paid / Admit Card status.
+                      </span>
+                    )}
+                  </label>
+                )}
 
                 <label className="block sm:col-span-2">
                   <span className="mb-1 block text-xs font-medium text-slate-700">

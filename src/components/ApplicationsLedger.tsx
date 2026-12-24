@@ -16,6 +16,7 @@ import {
   Pencil,
   RefreshCw,
   Search,
+  ShieldAlert,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import {
   type PaymentStatus,
 } from '../types';
 import {
+  analyzeStageRollback,
   collectUrgentAlerts,
   formatScheduleDisplay,
   formatTime12h,
@@ -35,6 +37,8 @@ import {
   getPaymentWindowInfo,
   getStudyingUrgencyStyle,
   isLockedExpired,
+  isPaidOrBeyondStage,
+  normalizePasswordValue,
   parseScheduleDateTime,
   validateJobCrossCheck,
 } from '../lib/deadlines';
@@ -215,6 +219,14 @@ export function ApplicationsLedger({
   }, [editingJob, jobs]);
 
   const editingOriginalLocked = editingOriginal ? isLockedExpired(editingOriginal) : false;
+
+  const rollbackImpact = useMemo(
+    () =>
+      editingJob && editingOriginal && !editingOriginalLocked
+        ? analyzeStageRollback(editingOriginal, editingJob.status)
+        : null,
+    [editingJob, editingOriginal, editingOriginalLocked]
+  );
 
   const editCheck = useMemo(
     () =>
@@ -909,6 +921,43 @@ export function ApplicationsLedger({
                         </select>
                       </label>
 
+                      {rollbackImpact && editingOriginal && (
+                        <div
+                          role="alert"
+                          className="sm:col-span-2 space-y-2 rounded-lg border-2 border-red-300 bg-red-50 px-3.5 py-3 text-xs leading-relaxed text-red-950"
+                        >
+                          <div className="flex items-start gap-2">
+                            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+                            <div className="min-w-0 space-y-1">
+                              <p className="font-bold text-red-900">
+                                Backward Stage Rollback Detected ({rollbackImpact.fromStatus} → {rollbackImpact.toStatus})
+                              </p>
+                              <ul className="list-disc space-y-0.5 pl-4 text-red-900/95">
+                                {rollbackImpact.consequences.map((c, idx) => (
+                                  <li key={idx}>{c}</li>
+                                ))}
+                              </ul>
+                              <p className="font-medium text-red-800">
+                                Saving will open a 3-step Super-Admin confirmation before moving any Drive PDF to Trash.
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingJob({
+                                ...editingJob,
+                                status: editingOriginal.status,
+                                paymentStatus: editingOriginal.paymentStatus,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-900 hover:bg-red-100/70"
+                          >
+                            Cancel rollback — keep &ldquo;{editingOriginal.status}&rdquo;
+                          </button>
+                        </div>
+                      )}
+
                       {editingJob.status === 'Studying' ? (
                         <div className="sm:col-span-2 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs leading-relaxed text-slate-600">
                           Payment status (Paid / Unpaid), 72-hour timer, User ID, and
@@ -998,20 +1047,61 @@ export function ApplicationsLedger({
                             />
                           </label>
 
-                          <label className="block">
-                            <span className="mb-1 block text-xs font-medium text-slate-700">
-                              Password / Key (for admit card)
-                            </span>
-                            <input
-                              type="text"
-                              value={editingJob.password}
-                              onChange={(e) =>
-                                setEditingJob({ ...editingJob, password: e.target.value })
-                              }
-                              placeholder="Portal password or key"
-                              className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                            />
-                          </label>
+                          {(() => {
+                            const paidStage = isPaidOrBeyondStage(
+                              editingJob.status,
+                              editingJob.paymentStatus
+                            );
+                            const normalizedPwd = normalizePasswordValue(editingJob.password);
+                            const missingPwd = paidStage && !normalizedPwd;
+                            const earlyPwd = !paidStage && Boolean(normalizedPwd);
+                            const lockPwdInput = !paidStage && !editingJob.password.trim();
+                            return (
+                              <label className="block">
+                                <span className="mb-1 block text-xs font-medium text-slate-700">
+                                  {paidStage
+                                    ? 'Password / Key * (required for Paid)'
+                                    : 'Password / Key (after payment only)'}
+                                </span>
+                                <input
+                                  type="text"
+                                  value={editingJob.password}
+                                  disabled={lockPwdInput}
+                                  required={paidStage}
+                                  onChange={(e) =>
+                                    setEditingJob({ ...editingJob, password: e.target.value })
+                                  }
+                                  placeholder={
+                                    paidStage
+                                      ? 'Enter post-payment password'
+                                      : 'Issued only after payment'
+                                  }
+                                  className={`w-full rounded-md border px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 ${
+                                    lockPwdInput
+                                      ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400'
+                                      : missingPwd || earlyPwd
+                                        ? 'border-red-400 bg-red-50/40 text-slate-900 focus:border-red-600 focus:ring-red-600/15'
+                                        : 'border-slate-300 bg-white text-slate-900 focus:border-teal-700 focus:ring-teal-700/15'
+                                  }`}
+                                />
+                                {!paidStage && !earlyPwd && (
+                                  <span className="mt-1 block text-[11px] text-slate-500">
+                                    Unlocks once status/payment is Paid.
+                                  </span>
+                                )}
+                                {missingPwd && (
+                                  <span className="mt-1 block text-[11px] text-red-700">
+                                    Required before moving to Paid / next steps.
+                                  </span>
+                                )}
+                                {earlyPwd && (
+                                  <span className="mt-1 block text-[11px] text-red-700">
+                                    Clear password or mark status as Paid first.
+                                  </span>
+                                )}
+                              </label>
+                            );
+                          })()}
 
                           {editCheck.errors.length > 0 && (
                             <div
@@ -1309,9 +1399,13 @@ export function ApplicationsLedger({
               </button>
               <button
                 type="submit"
-                className="rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800"
+                className={`rounded-md px-4 py-2 text-sm font-medium text-white transition-colors ${
+                  rollbackImpact
+                    ? 'bg-red-700 hover:bg-red-800'
+                    : 'bg-teal-700 hover:bg-teal-800'
+                }`}
               >
-                Review &amp; save update
+                {rollbackImpact ? 'Open Rollback Check' : 'Review & save update'}
               </button>
             </div>
           </form>

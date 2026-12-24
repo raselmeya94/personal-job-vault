@@ -4,6 +4,11 @@ import type {
   JobRecord,
   PaymentStatus,
 } from '../types';
+import {
+  parseDriveLinksFromNotes,
+  stripDriveNotes,
+  type ParsedDriveLink,
+} from './googleDrive';
 
 export const PAYMENT_WINDOW_HOURS = 72;
 
@@ -481,10 +486,203 @@ const GENERIC_ORG_WORDS = new Set([
   'গণপ্রজাতন্ত্রী', 'বাংলাদেশ', 'সরকার', 'মন্ত্রণালয়', 'মন্ত্রণালয়', 'অধিদপ্তর', 'বিভাগ', 'দপ্তর', 'কর্পোরেশন', 'বোর্ড', 'কর্তৃপক্ষ', 'লিমিটেড', 'ব্যাংক',
 ]);
 
+export function isPaidOrBeyondStage(status: string, paymentStatus: string): boolean {
+  return (
+    paymentStatus === 'Paid' ||
+    status === 'Paid & Confirmed' ||
+    status === 'Admit Card Ready' ||
+    status === 'Exam Done'
+  );
+}
+
+export function normalizePasswordValue(raw: string): string {
+  const trimmed = (raw || '').trim();
+  return /^(n\/?a|none|-+)$/i.test(trimmed) ? '' : trimmed;
+}
+
+export function getStageRank(status: string): number {
+  switch (status) {
+    case 'Studying':
+      return 0;
+    case 'Applied - Payment Pending':
+      return 1;
+    case 'Paid & Confirmed':
+      return 2;
+    case 'Admit Card Ready':
+      return 3;
+    case 'Exam Done':
+      return 4;
+    case 'Expired':
+      return -1;
+    default:
+      return 0;
+  }
+}
+
+export interface StageRollbackImpact {
+  isRollback: boolean;
+  fromStatus: string;
+  toStatus: string;
+  fromRank: number;
+  toRank: number;
+  docsToTrash: ParsedDriveLink[];
+  notePrefixesToStrip: string[];
+  clearsUserId: boolean;
+  clearsPassword: boolean;
+  clearsPaymentRef: boolean;
+  clearsAppliedAt: boolean;
+  stopsPaymentAlerts: boolean;
+  riskLevel: 'high' | 'critical';
+  consequences: string[];
+}
+
+export function analyzeStageRollback(
+  previous: JobRecord | null | undefined,
+  nextStatus: string
+): StageRollbackImpact | null {
+  if (!previous) return null;
+  const fromStatus = previous.status;
+  if (fromStatus === nextStatus) return null;
+  const fromRank = getStageRank(fromStatus);
+  const toRank = getStageRank(nextStatus);
+
+  const isBackward = fromRank >= 1 && toRank >= 0 && toRank < fromRank;
+  const isArchivingApplied = fromRank >= 1 && nextStatus === 'Expired';
+  if (!isBackward && !isArchivingApplied) return null;
+
+  const fileLinks = parseDriveLinksFromNotes(previous.notes).filter((l) => l.kind !== 'folder');
+  let docsToTrash: ParsedDriveLink[] = [];
+  let notePrefixesToStrip: string[] = [];
+  let clearsUserId = false;
+  let clearsPassword = false;
+  let clearsPaymentRef = false;
+  let clearsAppliedAt = false;
+
+  if (nextStatus === 'Studying' || nextStatus === 'Expired') {
+    docsToTrash = fileLinks;
+    notePrefixesToStrip = [
+      'Applicant Copy (Unpaid)',
+      'Applicant Copy (Paid)',
+      'Admit Card',
+      'Application Document',
+      'Fee Deadline',
+      'Payment SMS',
+      'Exam Info',
+    ];
+    clearsUserId = Boolean(previous.userId.trim());
+    clearsPassword = Boolean(previous.password.trim());
+    clearsPaymentRef = Boolean(previous.paymentRef.trim());
+    clearsAppliedAt = Boolean(previous.appliedAt.trim());
+  } else if (nextStatus === 'Applied - Payment Pending') {
+    docsToTrash = fileLinks.filter((l) => l.kind === 'paid' || l.kind === 'admit');
+    notePrefixesToStrip = ['Applicant Copy (Paid)', 'Admit Card', 'Exam Info'];
+    clearsPassword = Boolean(previous.password.trim());
+    clearsPaymentRef = Boolean(previous.paymentRef.trim());
+  } else if (nextStatus === 'Paid & Confirmed') {
+    docsToTrash = fileLinks.filter((l) => l.kind === 'admit');
+    notePrefixesToStrip = ['Admit Card', 'Exam Info'];
+  }
+
+  const stopsPaymentAlerts =
+    fromStatus === 'Applied - Payment Pending' &&
+    (nextStatus === 'Studying' || nextStatus === 'Expired');
+
+  const consequences: string[] = [];
+  if (docsToTrash.length > 0) {
+    consequences.push(
+      `Moves ${docsToTrash.length} stored PDF file${docsToTrash.length > 1 ? 's' : ''} (${docsToTrash
+        .map((d) => d.label)
+        .join(', ')}) to Google Drive Trash and removes the links from this row.`
+    );
+  }
+  if (clearsUserId) {
+    consequences.push(`Clears saved User ID "${previous.userId.trim()}" from the Ledger row.`);
+  }
+  if (clearsPaymentRef) {
+    consequences.push(`Clears saved Payment Ref / TxID "${previous.paymentRef.trim()}".`);
+  }
+  if (clearsPassword) {
+    consequences.push('Clears the saved post-payment Password / Key.');
+  }
+  if (clearsAppliedAt) {
+    consequences.push('Clears the Applied Timestamp (resets the 72-hour payment tracking history).');
+  }
+  if (stopsPaymentAlerts) {
+    consequences.push('Stops unpaid 72-hour payment alert reminders for this application.');
+  }
+  if (!consequences.length) {
+    consequences.push(
+      `Moves this application backward from "${fromStatus}" to "${nextStatus}". Make sure this is not accidental.`
+    );
+  }
+
+  const riskLevel: 'high' | 'critical' =
+    docsToTrash.length > 0 || clearsUserId || clearsPassword || clearsPaymentRef || nextStatus === 'Studying'
+      ? 'critical'
+      : 'high';
+
+  return {
+    isRollback: true,
+    fromStatus,
+    toStatus: nextStatus,
+    fromRank,
+    toRank,
+    docsToTrash,
+    notePrefixesToStrip,
+    clearsUserId,
+    clearsPassword,
+    clearsPaymentRef,
+    clearsAppliedAt,
+    stopsPaymentAlerts,
+    riskLevel,
+    consequences,
+  };
+}
+
+export function applyRollbackCleanup(
+  target: JobRecord,
+  impact: StageRollbackImpact,
+  trashedDocLabels: string[]
+): JobRecord {
+  const nextPayment =
+    impact.toStatus === 'Studying' || impact.toStatus === 'Expired'
+      ? 'Unpaid'
+      : impact.toStatus === 'Applied - Payment Pending'
+        ? 'Pending'
+        : impact.toStatus === 'Paid & Confirmed'
+          ? 'Paid'
+          : target.paymentStatus;
+
+  const cleanedNotes = stripDriveNotes(target.notes, impact.notePrefixesToStrip);
+  const auditParts: string[] = [];
+  if (trashedDocLabels.length > 0) auditParts.push(`trashed ${trashedDocLabels.join(', ')}`);
+  if (impact.clearsUserId) auditParts.push('cleared User ID');
+  if (impact.clearsPassword) auditParts.push('cleared Password');
+  if (impact.clearsPaymentRef) auditParts.push('cleared TxID');
+  if (impact.clearsAppliedAt) auditParts.push('cleared Applied At');
+  const stamp = new Date().toISOString().slice(0, 10);
+  const auditLine = `Rollback (${stamp}): ${impact.fromStatus} -> ${impact.toStatus}${
+    auditParts.length ? ` (${auditParts.join(', ')})` : ''
+  }`;
+  const finalNotes = cleanedNotes ? `${cleanedNotes}\n${auditLine}` : auditLine;
+
+  return {
+    ...target,
+    status: impact.toStatus as ApplicationStatus,
+    paymentStatus: nextPayment,
+    userId: impact.clearsUserId ? '' : target.userId,
+    password: impact.clearsPassword ? '' : target.password,
+    paymentRef: impact.clearsPaymentRef ? '' : target.paymentRef,
+    appliedAt: impact.clearsAppliedAt ? '' : target.appliedAt,
+    notes: finalNotes,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 /**
  * Single cross-check validator used by manual stage edits, circular saves, and Applicant Copy / Admit Card uploads.
- * - `errors`: hard conflicts that must block saving (duplicate User ID on another post, invalid User ID with spaces, Status vs Payment contradiction).
- * - `warnings`: missing User ID / credentials on manual stage changes, overwriting a saved User ID, or PDF-vs-row post / User ID / payment mismatches.
+ * - `errors`: hard conflicts that must block saving (duplicate User ID on another post, invalid User ID with spaces, Status vs Payment contradiction, missing Password when moving to Paid/Admit/Exam, or Password entered before payment).
+ * - `warnings`: missing User ID / payment ref on manual stage changes, legacy Paid rows without a saved password during unrelated edits, overwriting a saved User ID, or PDF-vs-row post / User ID / payment mismatches.
  */
 export function validateJobCrossCheck(
   target: Pick<
@@ -501,6 +699,7 @@ export function validateJobCrossCheck(
   const uid = /^(n\/?a|none|-+)$/i.test(rawUid) ? '' : rawUid.toUpperCase();
   const prevRaw = (opts?.previous?.userId || '').trim();
   const prevUid = /^(n\/?a|none|-+)$/i.test(prevRaw) ? '' : prevRaw.toUpperCase();
+  const pwd = normalizePasswordValue(target.password);
 
   if (rawUid && /\s/.test(rawUid)) {
     errors.push('User ID cannot contain spaces — enter only the ID code (for example, ZKGW2VDL).');
@@ -535,6 +734,34 @@ export function validateJobCrossCheck(
     );
   }
 
+  const paidStage = isPaidOrBeyondStage(target.status, target.paymentStatus);
+  const prevPaidStage = opts?.previous
+    ? isPaidOrBeyondStage(opts.previous.status, opts.previous.paymentStatus)
+    : false;
+  const statusOrPaymentChanged =
+    !opts?.previous ||
+    opts.previous.status !== target.status ||
+    opts.previous.paymentStatus !== target.paymentStatus;
+
+  const rollbackWillClearPassword = Boolean(
+    opts?.previous && analyzeStageRollback(opts.previous, target.status)?.clearsPassword
+  );
+  if (paidStage && !pwd) {
+    if (!opts?.previous || !prevPaidStage || statusOrPaymentChanged) {
+      errors.push(
+        `Password / Key is required before moving to "${target.status}" (Paid). You only receive the password after payment — enter it to continue.`
+      );
+    } else {
+      warnings.push(
+        `This paid application has no Password / Key saved yet. Add it in Status & Keys to keep Admit Card access ready.`
+      );
+    }
+  } else if (!paidStage && pwd && !rollbackWillClearPassword) {
+    errors.push(
+      'Password / Key cannot be saved before payment is completed. Mark status as "Paid & Confirmed" (and Payment as "Paid") first, or clear the password.'
+    );
+  }
+
   const isAppliedStage =
     target.status === 'Applied - Payment Pending' ||
     target.status === 'Paid & Confirmed' ||
@@ -557,14 +784,6 @@ export function validateJobCrossCheck(
     !/Applicant Copy \(Paid\)/i.test(target.notes || '')
   ) {
     warnings.push('Marked as "Paid & Confirmed" without a Payment Reference (TxID) or Paid Copy PDF.');
-  }
-  if (
-    target.status === 'Admit Card Ready' &&
-    !target.password.trim() &&
-    !opts?.extractedDoc &&
-    !/Admit Card:/i.test(target.notes || '')
-  ) {
-    warnings.push('Marked as "Admit Card Ready" without a saved Password/Key or Admit Card PDF.');
   }
 
   if (prevUid && prevUid !== uid && !opts?.extractedDoc) {

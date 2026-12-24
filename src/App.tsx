@@ -22,7 +22,14 @@ import {
   saveAutofillProfile,
   updateJobRecord,
 } from './lib/googleSheets';
-import { collectUrgentAlerts, isLockedExpired, validateJobCrossCheck } from './lib/deadlines';
+import {
+  analyzeStageRollback,
+  applyRollbackCleanup,
+  collectUrgentAlerts,
+  isLockedExpired,
+  validateJobCrossCheck,
+  type StageRollbackImpact,
+} from './lib/deadlines';
 import {
   extractDriveFileId,
   mergeDriveNotes,
@@ -49,6 +56,7 @@ import {
   type ApplicantCopySubmission,
 } from './components/UploadApplicantCopyModal';
 import { ConfirmModal } from './components/ConfirmModal';
+import { RollbackGuardModal } from './components/RollbackGuardModal';
 import { AppHeader, type WorkspaceTab } from './components/AppHeader';
 import { AppFooter } from './components/AppFooter';
 import { notify, notifyError } from './lib/notify';
@@ -104,6 +112,11 @@ export default function App() {
   }>({ open: false, job: null });
   const [pendingConfirm, setPendingConfirm] =
     useState<PendingConfirmation | null>(null);
+  const [pendingRollback, setPendingRollback] = useState<{
+    original: JobRecord;
+    updated: JobRecord;
+    impact: StageRollbackImpact;
+  } | null>(null);
   // Chrome Extension Web-Connect Bridge state
   const [pendingExtId, setPendingExtId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -424,6 +437,65 @@ export default function App() {
     }
   };
 
+  const executeRollback = async () => {
+    if (!pendingRollback || !token || !sheetMeta) return;
+    const { original, updated, impact } = pendingRollback;
+    setMutating(true);
+    try {
+      const trashedLabels: string[] = [];
+      const failedLabels: string[] = [];
+      for (const doc of impact.docsToTrash) {
+        const fileId = extractDriveFileId(doc.url);
+        if (!fileId) {
+          trashedLabels.push(doc.label);
+          continue;
+        }
+        const ok = await trashDriveFile(token, fileId);
+        if (ok) trashedLabels.push(doc.label);
+        else failedLabels.push(doc.label);
+      }
+
+      const cleanedJob = applyRollbackCleanup(
+        {
+          ...updated,
+          // Keep original notes as base for stripping so manual edits don't lose Drive links before cleanup
+          notes: updated.notes || original.notes,
+        },
+        impact,
+        trashedLabels
+      );
+
+      await updateJobRecord(token, sheetMeta, cleanedJob);
+      const rows = await fetchJobRecords(token, sheetMeta);
+      setJobs(rows);
+      setPendingRollback(null);
+
+      if (failedLabels.length > 0) {
+        notify(
+          'warning',
+          'Rolled back — check Google Drive',
+          `Status reverted to "${impact.toStatus}", but could not move ${failedLabels.join(', ')} to Trash automatically. Please remove it in Google Drive if needed.`
+        );
+      } else {
+        showFeedback(
+          trashedLabels.length > 0
+            ? `Rolled back "${cleanedJob.postName}" to ${impact.toStatus} and moved ${trashedLabels.join(', ')} to Drive Trash.`
+            : `Rolled back "${cleanedJob.postName}" to ${impact.toStatus}.`
+        );
+      }
+    } catch (err: any) {
+      if (err instanceof WorkspaceApiError && err.status === 401) {
+        setPendingRollback(null);
+        handleAuthExpired();
+        return;
+      }
+      notifyError(err, 'Rollback failed', 'Could not complete the rollback. Please try again.');
+      setPendingRollback(null);
+    } finally {
+      setMutating(false);
+    }
+  };
+
   const markExtractedPostsSaved = useCallback((indices: number[]) => {
     if (!indices.length) return;
     setExtractSession((prev) => ({
@@ -539,6 +611,19 @@ export default function App() {
       return;
     }
 
+    const rollbackImpact =
+      existing && !isLockedExpired(existing)
+        ? analyzeStageRollback(existing, updated.status)
+        : null;
+    if (rollbackImpact && existing) {
+      setPendingRollback({
+        original: existing,
+        updated,
+        impact: rollbackImpact,
+      });
+      return;
+    }
+
     const summaryParts: string[] = [];
     if (existing) {
       if (updated.postName !== existing.postName) summaryParts.push(`Post: ${updated.postName}`);
@@ -625,12 +710,15 @@ export default function App() {
       return;
     }
 
+    const nextPassword =
+      submission.password !== undefined ? submission.password : submission.job.password;
     const uploadCheck = validateJobCrossCheck(
       {
         ...submission.job,
         status: submission.nextStatus,
         paymentStatus: submission.nextPaymentStatus,
         userId: submission.userId || submission.job.userId,
+        password: nextPassword,
       },
       jobs,
       { previous: submission.job, extractedDoc: submission.extracted }
@@ -662,6 +750,9 @@ export default function App() {
       details.push(`corrects User ID ${submission.correctedFromUserId} → ${submission.userId}`);
     } else if (submission.userId) {
       details.push(`User ID: ${submission.userId}`);
+    }
+    if (submission.password?.trim() && submission.password.trim() !== submission.job.password.trim()) {
+      details.push('Password / Key updated');
     }
 
     setPendingConfirm({
@@ -719,6 +810,10 @@ export default function App() {
           status: submission.nextStatus,
           paymentStatus: submission.nextPaymentStatus,
           userId: submission.userId || submission.job.userId,
+          password:
+            submission.password !== undefined && submission.password.trim()
+              ? submission.password.trim()
+              : submission.job.password,
           appliedAt: submission.appliedAt || submission.job.appliedAt || new Date().toISOString(),
           notes: mergeDriveNotes(submission.job.notes, noteUpdates),
           updatedAt: new Date().toISOString(),
@@ -929,6 +1024,15 @@ export default function App() {
         busy={mutating}
         onConfirm={executeConfirmed}
         onCancel={() => !mutating && setPendingConfirm(null)}
+      />
+
+      <RollbackGuardModal
+        open={Boolean(pendingRollback)}
+        job={pendingRollback?.original || null}
+        impact={pendingRollback?.impact || null}
+        busy={mutating}
+        onConfirm={executeRollback}
+        onCancel={() => !mutating && setPendingRollback(null)}
       />
     </div>
   );
