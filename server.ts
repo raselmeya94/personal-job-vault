@@ -253,6 +253,9 @@ async function fetchCircularFileFromUrl(initialUrl: string): Promise<CachedCircu
       }
       recentPdfCache.set(key, { value, expiresAt: Date.now() + PDF_CACHE_TTL_MS });
       return value;
+    } catch (e: any) {
+      if (e && typeof e === 'object') e.isSource = true; // already a user-friendly message
+      throw e;
     } finally {
       inFlightPdfFetches.delete(key);
     }
@@ -260,6 +263,50 @@ async function fetchCircularFileFromUrl(initialUrl: string): Promise<CachedCircu
 
   inFlightPdfFetches.set(key, fetchPromise);
   return fetchPromise;
+}
+
+/**
+ * Turns any Gemini / download / parsing failure into one clear JSON body:
+ * { error: <what happened + what to do>, title: <short heading>, code: <machine code> }.
+ * Raw provider errors are only logged, never shown to the user.
+ */
+function sendApiError(res: Response, err: any, fallbackMessage: string) {
+  const raw = String(err?.message || '');
+  const low = raw.toLowerCase();
+  const st = Number(err?.status) || 0;
+  let status = 500;
+  let code = 'UNKNOWN';
+  let title = 'Something went wrong';
+  let error = fallbackMessage;
+
+  if (err?.isSource) {
+    [status, code, title] = [400, 'SOURCE', 'Could not get the PDF from that link'];
+    error = raw || fallbackMessage;
+  } else if (st === 429 || /quota|rate.?limit|resource_exhausted|too many requests/.test(low)) {
+    [status, code, title] = [429, 'AI_QUOTA', 'Gemini limit reached'];
+    error = 'The free Gemini quota is used up on all available models. Wait 1-2 minutes and click Extract again, or fill the details in manually.';
+  } else if (st === 403 || /permission|api key not valid|api_key_invalid|billing|unauthenticated/.test(low) || (st === 401 && /key|credential/.test(low))) {
+    [status, code, title] = [403, 'AI_KEY', 'Gemini API key problem'];
+    error = 'Gemini rejected the API key (invalid, expired, restricted, or billing is disabled). Check GEMINI_API_KEY in your .env file and restart the server.';
+  } else if (st === 503 || /overloaded|unavailable|high demand/.test(low)) {
+    [status, code, title] = [503, 'AI_BUSY', 'Gemini is busy'];
+    error = 'Gemini is overloaded right now. Please try again in a minute.';
+  } else if (st === 404 || /model.*not found|not found.*model/.test(low)) {
+    [status, code, title] = [502, 'AI_MODEL', 'Gemini model unavailable'];
+    error = 'None of the configured Gemini models are available. Check GEMINI_MODEL in your .env file.';
+  } else if (/safety|blocked|prohibited|recitation/.test(low)) {
+    [status, code, title] = [422, 'AI_BLOCKED', 'Document was blocked'];
+    error = 'Gemini refused to read this document. Try a clearer copy or paste the circular text instead.';
+  } else if (st === 400 || /invalid argument|unsupported|too many pages|exceeds|payload|request entity/.test(low)) {
+    [status, code, title] = [422, 'AI_BAD_FILE', 'File could not be processed'];
+    error = 'Gemini could not process this file (it may be corrupted, password-protected, or too large). Try another copy, or paste the text.';
+  } else if (/timeout|timed out|etimedout|deadline|aborted|econnreset|fetch failed|enotfound|econnrefused/.test(low)) {
+    [status, code, title] = [504, 'TIMEOUT', 'Request timed out'];
+    error = 'The connection timed out before the task finished. Check your internet and try again.';
+  }
+
+  console.error(`[${code}] ${fallbackMessage} ::`, raw || err);
+  res.status(status).json({ error, title, code });
 }
 
 async function verifyBearerToken(req: Request, res: Response, next: NextFunction) {
@@ -732,15 +779,13 @@ async function startServer() {
       res.setHeader('Cache-Control', 'private, max-age=300');
       res.send(buffer);
     } catch (err: any) {
-      const msg = typeof err?.message === 'string' ? err.message : 'Could not load PDF preview.';
-      const status = msg.includes('not allowed') || msg.includes('valid PDF URL') || msg.includes('did not return a PDF') ? 400 : 502;
-      res.status(status).json({ error: msg });
+      sendApiError(res, err, 'Could not load PDF preview.');
     }
   });
 
   app.post('/api/extract-circular', verifyBearerToken, async (req: Request, res: Response) => {
     if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({ error: 'Gemini API key is not configured. Check Settings > Secrets.' });
+      res.status(503).json({ error: 'Gemini API key is not configured. Add GEMINI_API_KEY to your .env file and restart the server.', title: 'Gemini API key missing', code: 'AI_KEY' });
       return;
     }
 
@@ -838,7 +883,7 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
         return;
       }
 
-      const primaryModel = (process.env.GEMINI_MODEL || '').trim() || 'gemini-helium';
+      const primaryModel = (process.env.GEMINI_MODEL || process.env.MODEL || '').trim() || 'gemini-helium';
       const fallbackModels = Array.from(
         new Set([primaryModel, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'])
       );
@@ -847,11 +892,13 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
       let lastErr: any = null;
 
       for (const candidateModel of fallbackModels) {
+        const startedAt = Date.now();
         try {
           const thinkingLevel =
             candidateModel === 'gemini-helium' || candidateModel === 'gemini-4-hydrogen'
               ? 'high'
               : 'medium';
+          console.log(`[extract] trying ${candidateModel} (thinking: ${thinkingLevel})...`);
           interaction = await ai.interactions.create({
             model: candidateModel,
             input: inputParts,
@@ -866,9 +913,11 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
             },
             store: false,
           });
+          console.log(`[extract] ${candidateModel} done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
           lastErr = null;
           break;
         } catch (modelErr: any) {
+          console.warn(`[extract] ${candidateModel} failed after ${((Date.now() - startedAt) / 1000).toFixed(1)}s: ${modelErr?.status || ''} ${String(modelErr?.message || '').slice(0, 160)}`);
           lastErr = modelErr;
           const status = Number(modelErr?.status) || 0;
           const errMsg = String(modelErr?.message || '').toLowerCase();
@@ -894,7 +943,7 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
 
       const outputText = interaction?.output_text?.trim();
       if (!outputText) {
-        res.status(502).json({ error: 'Could not extract fields from that circular. Please try another copy or paste the text.' });
+        res.status(502).json({ error: 'Could not extract fields from that circular. Please try another copy or paste the text.', title: 'Nothing could be read', code: 'AI_EMPTY' });
         return;
       }
 
@@ -909,7 +958,7 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
       } catch {
         const jsonMatch = unfenced.match(/\{[\s\S]*\}/);
         if (!jsonMatch) {
-          res.status(502).json({ error: 'The extractor returned an unreadable response. Please retry.' });
+          res.status(502).json({ error: 'The extractor returned an unreadable response. Please retry.', title: 'Nothing could be read', code: 'AI_EMPTY' });
           return;
         }
         parsed = JSON.parse(jsonMatch[0]);
@@ -918,19 +967,7 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
       const normalized = normalizeExtractedResult(parsed, fallbackUrl);
       res.json({ extracted: normalized });
     } catch (err: any) {
-      const msg = typeof err?.message === 'string' ? err.message : 'Failed to extract circular details.';
-      const status = err?.status || (msg.includes('not allowed') || msg.includes('valid PDF URL') || msg.includes('did not return a PDF') ? 400 : 500);
-      if (status === 403) {
-        res.status(403).json({ error: 'Gemini API permission denied. Please check your key in Settings > Secrets.' });
-        return;
-      }
-      if (status === 429) {
-        res.status(429).json({
-          error: 'Free Gemini quota limit reached on both primary and fallback models. Wait a minute, paste shorter text, or add the job details manually.',
-        });
-        return;
-      }
-      res.status(status >= 400 && status < 600 ? status : 500).json({ error: msg });
+      sendApiError(res, err, 'Failed to extract circular details.');
     }
   });
 
@@ -952,11 +989,11 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
       },
       postNameEnglish: {
         type: 'string',
-        description: 'English portion of the post name only (e.g., "Computer Operator"), else empty string.',
+        description: 'English post title as printed, OR standard English translation of the Bangla post title (e.g., "Computer Operator" for "কম্পিউটার অপারেটর") for cross-checking.',
       },
       postNameBangla: {
         type: 'string',
-        description: 'Bangla portion of the post name only (e.g., "কম্পিউটার অপারেটর"), else empty string.',
+        description: 'Bangla post title as printed, OR standard Bangla equivalent of the English post title (e.g., "কম্পিউটার অপারেটর" for "Computer Operator") for cross-checking.',
       },
       circularRef: {
         type: 'string',
@@ -1049,7 +1086,7 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
 
   app.post('/api/extract-applicant-copy', verifyBearerToken, async (req: Request, res: Response) => {
     if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({ error: 'Gemini API key is not configured.' });
+      res.status(503).json({ error: 'Gemini API key is not configured. Add GEMINI_API_KEY to your .env file and restart the server.', title: 'Gemini API key missing', code: 'AI_KEY' });
       return;
     }
 
@@ -1093,7 +1130,7 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
         },
       ];
 
-      const primaryModel = (process.env.GEMINI_MODEL || '').trim() || 'gemini-helium';
+      const primaryModel = (process.env.GEMINI_MODEL || process.env.MODEL || '').trim() || 'gemini-helium';
       const fallbackModels = Array.from(
         new Set([primaryModel, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'])
       );
@@ -1142,7 +1179,7 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
 
       const outputText = interaction?.output_text?.trim();
       if (!outputText) {
-        res.status(502).json({ error: 'Could not read details from that document. You can still select the job manually.' });
+        res.status(502).json({ error: 'Could not read details from that document. You can still select the job manually.', title: 'Nothing could be read', code: 'AI_EMPTY' });
         return;
       }
 
@@ -1153,7 +1190,7 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
       } catch {
         const jsonMatch = unfenced.match(/\{[\s\S]*\}/);
         if (!jsonMatch) {
-          res.status(502).json({ error: 'The document reader returned an unreadable response. Please retry.' });
+          res.status(502).json({ error: 'The document reader returned an unreadable response. Please retry.', title: 'Nothing could be read', code: 'AI_EMPTY' });
           return;
         }
         parsed = JSON.parse(jsonMatch[0]);
@@ -1184,26 +1221,20 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
         },
       });
     } catch (err: any) {
-      const msg = typeof err?.message === 'string' ? err.message : 'Failed to read Applicant Copy.';
-      const status = err?.status || 500;
-      if (status === 429) {
-        res.status(429).json({ error: 'Gemini quota limit reached. Wait a moment or update manually.' });
-        return;
-      }
-      res.status(status >= 400 && status < 600 ? status : 500).json({ error: msg });
+      sendApiError(res, err, 'Failed to read Applicant Copy.');
     }
   });
 
   // Serve PDF.js CMap & standard font tables locally (zero external CDN needed for Bangla/CID PDFs)
   const pdfjsDir = path.resolve(__dirname, 'node_modules', 'pdfjs-dist');
   const cmapsDir = path.join(pdfjsDir, 'cmaps');
-  const standardFontsDir = path.join(pdfjsDir, 'standard_fonts');
-  if (fs.existsSync(cmapsDir)) {
-    app.use('/pdfjs/cmaps', express.static(cmapsDir, { maxAge: '7d' }));
-  }
-  if (fs.existsSync(standardFontsDir)) {
-    app.use('/pdfjs/standard_fonts', express.static(standardFontsDir, { maxAge: '7d' }));
-  }
+  // cmaps, standard_fonts, wasm (JPEG2000/JBIG2 scanned images) and iccs (color profiles)
+  ['cmaps', 'standard_fonts', 'wasm', 'iccs'].forEach((dir) => {
+    const full = path.join(pdfjsDir, dir);
+    if (fs.existsSync(full)) {
+      app.use(`/pdfjs/${dir}`, express.static(full, { maxAge: '7d' }));
+    }
+  });
 
   // Mount Vite in development, serve static dist in production
   const isProduction = process.env.NODE_ENV === 'production';

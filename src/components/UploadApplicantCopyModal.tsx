@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   Check,
   FileUp,
@@ -15,8 +16,9 @@ import type {
   JobRecord,
   PaymentStatus,
 } from '../types';
-import { getEffectiveStatus, isLockedExpired } from '../lib/deadlines';
+import { getEffectiveStatus, isLockedExpired, validateJobCrossCheck } from '../lib/deadlines';
 import { sanitizeDriveFileName, sanitizeDriveFolderName } from '../lib/googleDrive';
+import { notify, notifyError } from '../lib/notify';
 
 export interface ApplicantCopySubmission {
   job: JobRecord;
@@ -30,6 +32,7 @@ export interface ApplicantCopySubmission {
   feeDeadline: string;
   paymentInstruction: string;
   examDateHint: string;
+  extracted?: ExtractedApplicantCopy | null;
 }
 
 interface UploadApplicantCopyModalProps {
@@ -265,6 +268,15 @@ export function UploadApplicantCopyModal({
   if (!open) return null;
 
   const matchedJob = selectableJobs.find((j) => j.id === selectedJobId) || null;
+  // Plain values (not hooks): this runs after the `if (!open) return null` early return
+  const bestSuggestedJob = extracted ? findBestMatchingJob(selectableJobs, extracted) : null;
+  const crossCheck = matchedJob
+    ? validateJobCrossCheck(
+        { ...matchedJob, status: nextStatus, paymentStatus: nextPaymentStatus, userId },
+        jobs,
+        { previous: matchedJob, extractedDoc: extracted }
+      )
+    : { errors: [] as string[], warnings: [] as string[] };
   const targetFolderName = matchedJob
     ? sanitizeDriveFolderName(matchedJob.postName)
     : extracted?.postNameEnglish || extracted?.postName
@@ -283,6 +295,7 @@ export function UploadApplicantCopyModal({
 
     if (file.size > 14 * 1024 * 1024) {
       setError('File exceeds the 14 MB limit. Please upload a smaller PDF or image.');
+      notify('error', 'File is too large', `This file is ${(file.size / 1048576).toFixed(1)} MB. The limit is 14 MB — upload a smaller copy.`);
       return;
     }
 
@@ -306,35 +319,59 @@ export function UploadApplicantCopyModal({
         return;
       }
 
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(json?.error || 'Could not extract details from that PDF.');
+        throw Object.assign(
+          new Error(json?.error || `The server returned an error (${res.status}). Please try again.`),
+          { title: json?.title, code: json?.code }
+        );
       }
 
       const ext = json.extracted as ExtractedApplicantCopy;
+      if (ext.documentType === 'unknown' || (!ext.userId && !ext.postName && !ext.organization)) {
+        notify('warning', 'Could not read this document', 'No User ID, post or organization was found. Pick the job and enter the details manually below.');
+      } else if (!ext.userId) {
+        notify('warning', 'User ID not found', 'The document was read, but no User ID was detected. Please enter it manually.');
+      }
       setExtracted(ext);
       setDocType(ext.documentType);
 
+      const autoMatched = findBestMatchingJob(selectableJobs, ext);
       const chosen =
         initialJob && !isLockedExpired(initialJob)
           ? initialJob
-          : findBestMatchingJob(selectableJobs, ext);
+          : autoMatched;
 
       if (chosen) {
         setSelectedJobId(chosen.id);
       }
 
-      setUserId(ext.userId || chosen?.userId || '');
+      const resolvedUid = ext.userId || chosen?.userId || '';
+      setUserId(resolvedUid);
       setAppliedAt(ext.appliedAt || chosen?.appliedAt || new Date().toISOString());
 
       const stage = suggestStage(ext.documentType, chosen);
       setNextStatus(stage.status);
       setNextPaymentStatus(stage.paymentStatus);
+
+      if (chosen) {
+        const check = validateJobCrossCheck(
+          { ...chosen, status: stage.status, paymentStatus: stage.paymentStatus, userId: resolvedUid },
+          jobs,
+          { previous: chosen, extractedDoc: ext }
+        );
+        if (check.errors.length > 0) {
+          notify('error', 'User ID / Job mismatch', check.errors[0]);
+        } else if (check.warnings.length > 0) {
+          notify('warning', 'Cross-check job & User ID', check.warnings[0]);
+        }
+      }
     } catch (err: any) {
       setError(
         err?.message ||
           'Could not read the PDF automatically. You can still pick the job below and upload it to Google Drive.'
       );
+      notifyError(err, 'Could not read the document', 'You can still pick the job below and upload it to Google Drive.');
     } finally {
       setReading(false);
     }
@@ -344,10 +381,17 @@ export function UploadApplicantCopyModal({
     e.preventDefault();
     if (!selectedFile) {
       setError('Please choose an Applicant Copy or Admit Card PDF first.');
+      notify('warning', 'No file selected', 'Choose an Applicant Copy or Admit Card PDF first.');
       return;
     }
     if (!matchedJob) {
       setError('Please select which job application this PDF belongs to.');
+      notify('warning', 'Select a job', 'Choose which job application this PDF belongs to.');
+      return;
+    }
+    if (crossCheck.errors.length > 0) {
+      setError(crossCheck.errors[0]);
+      notify('error', 'Cross-check failed', crossCheck.errors[0]);
       return;
     }
     onSubmit({
@@ -362,6 +406,7 @@ export function UploadApplicantCopyModal({
       feeDeadline: extracted?.feeDeadline || '',
       paymentInstruction: extracted?.paymentInstruction || '',
       examDateHint: extracted?.examDateHint || '',
+      extracted,
     });
   };
 
@@ -494,7 +539,7 @@ export function UploadApplicantCopyModal({
                       const stage = suggestStage(docType, picked);
                       setNextStatus(stage.status);
                       setNextPaymentStatus(stage.paymentStatus);
-                      if (!userId && picked.userId) setUserId(picked.userId);
+                      setUserId(extracted?.userId || picked.userId || '');
                     }
                   }}
                   required
@@ -504,11 +549,52 @@ export function UploadApplicantCopyModal({
                   {selectableJobs.map((job) => (
                     <option key={`${job.id}-${job.rowNumber}`} value={job.id}>
                       {job.postName} ({getEffectiveStatus(job)})
+                      {job.userId ? ` · ID: ${job.userId}` : ''}
                       {job.organization ? ` — ${job.organization}` : ''}
                     </option>
                   ))}
                 </select>
               </label>
+
+              {matchedJob && (crossCheck.errors.length > 0 || crossCheck.warnings.length > 0) && (
+                <div
+                  role="alert"
+                  className={`rounded-lg border px-3.5 py-2.5 text-xs leading-relaxed ${
+                    crossCheck.errors.length > 0
+                      ? 'border-red-200 bg-red-50 text-red-900'
+                      : 'border-amber-200 bg-amber-50 text-amber-950'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    {crossCheck.errors.length > 0 ? (
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+                    ) : (
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      {[...crossCheck.errors, ...crossCheck.warnings].map((msg, idx) => (
+                        <p key={idx}>{msg}</p>
+                      ))}
+                      {bestSuggestedJob && bestSuggestedJob.id !== matchedJob.id && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedJobId(bestSuggestedJob.id);
+                            const stage = suggestStage(docType, bestSuggestedJob);
+                            setNextStatus(stage.status);
+                            setNextPaymentStatus(stage.paymentStatus);
+                            setUserId(extracted?.userId || bestSuggestedJob.userId || '');
+                            setError(null);
+                          }}
+                          className="mt-1.5 inline-flex items-center gap-1 rounded border border-teal-700/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-50"
+                        >
+                          Switch to matching row: &ldquo;{bestSuggestedJob.postName}&rdquo;
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Status upgrade preview */}
               {matchedJob && (
@@ -605,7 +691,7 @@ export function UploadApplicantCopyModal({
           </button>
           <button
             type="submit"
-            disabled={busy || reading || !selectedFile || !matchedJob}
+            disabled={busy || reading || !selectedFile || !matchedJob || crossCheck.errors.length > 0}
             className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
           >
             {busy ? (

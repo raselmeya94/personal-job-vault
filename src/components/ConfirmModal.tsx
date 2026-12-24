@@ -1,9 +1,10 @@
-import { X } from 'lucide-react';
+import { AlertTriangle, X } from 'lucide-react';
 
 interface ConfirmModalProps {
   open: boolean;
   title: string;
   description: string;
+  warnings?: string[];
   confirmLabel: string;
   tone?: 'primary' | 'danger';
   busy?: boolean;
@@ -15,6 +16,7 @@ export function ConfirmModal({
   open,
   title,
   description,
+  warnings,
   confirmLabel,
   tone = 'primary',
   busy = false,
@@ -52,6 +54,20 @@ export function ConfirmModal({
         <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
           {description}
         </p>
+
+        {warnings && warnings.length > 0 && (
+          <div className="mt-3.5 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+            <p className="flex items-center gap-1.5 font-semibold text-amber-900">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+              Cross-check before saving
+            </p>
+            <ul className="mt-1.5 list-disc space-y-1 pl-4 leading-relaxed text-amber-900/95">
+              {warnings.map((w, idx) => (
+                <li key={idx}>{w}</li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <div className="mt-6 flex items-center justify-end gap-2.5">
           <button

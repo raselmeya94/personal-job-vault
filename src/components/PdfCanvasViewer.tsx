@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ExternalLink, RotateCcw } from 'lucide-react';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+// Legacy build polyfills newer JS APIs (Promise.try, Map.getOrInsertComputed, etc.)
+// so previews also work in browsers that are not on the very latest version.
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import { notify } from '../lib/notify';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -90,6 +93,8 @@ export function PdfCanvasViewer({
           cMapUrl: '/pdfjs/cmaps/',
           cMapPacked: true,
           standardFontDataUrl: '/pdfjs/standard_fonts/',
+          wasmUrl: '/pdfjs/wasm/',
+          iccUrl: '/pdfjs/iccs/',
           useSystemFonts: true,
         });
 
@@ -104,10 +109,15 @@ export function PdfCanvasViewer({
         setLoading(false);
       } catch (err: any) {
         if (cancelled) return;
-        setError(
-          err?.message ||
-            'Could not render this PDF inline. Try downloading or opening it in a new tab.'
-        );
+        const msg =
+          err?.name === 'PasswordException'
+            ? 'This PDF is password-protected, so it cannot be previewed.'
+            : err?.name === 'InvalidPDFException'
+              ? 'This file is not a valid PDF (it may be corrupted or incomplete).'
+              : err?.message ||
+                'Could not render this PDF inline. Try downloading or opening it in a new tab.';
+        setError(msg);
+        notify('warning', 'PDF preview failed', msg);
         setLoading(false);
       }
     })();

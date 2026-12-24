@@ -1,4 +1,9 @@
-import type { ApplicationStatus, JobRecord } from '../types';
+import type {
+  ApplicationStatus,
+  ExtractedApplicantCopy,
+  JobRecord,
+  PaymentStatus,
+} from '../types';
 
 export const PAYMENT_WINDOW_HOURS = 72;
 
@@ -462,4 +467,168 @@ export function collectUrgentAlerts(jobs: JobRecord[], nowMs = Date.now()): Urge
     if (a.kind !== b.kind) return a.kind === 'payment' ? -1 : 1;
     return 0;
   });
+}
+
+const GENERIC_POST_WORDS = new Set([
+  'and', 'the', 'for', 'with', 'post', 'grade', 'class', 'level', 'part',
+  'assistant', 'sub', 'deputy', 'junior', 'senior', 'chief', 'general', 'additional', 'associate', 'officer',
+  'সহকারী', 'সহকারি', 'উপ', 'জুনিয়র', 'জুনিয়র', 'সিনিয়র', 'সিনিয়র', 'প্রধান', 'সাধারণ', 'কর্মকর্তা', 'পদে', 'পদ',
+]);
+
+const GENERIC_ORG_WORDS = new Set([
+  'ministry', 'of', 'the', 'and', 'for', 'bangladesh', 'govt', 'government', 'people', 'republic',
+  'department', 'directorate', 'division', 'office', 'authority', 'board', 'corporation', 'commission', 'limited', 'ltd', 'plc', 'bank',
+  'গণপ্রজাতন্ত্রী', 'বাংলাদেশ', 'সরকার', 'মন্ত্রণালয়', 'মন্ত্রণালয়', 'অধিদপ্তর', 'বিভাগ', 'দপ্তর', 'কর্পোরেশন', 'বোর্ড', 'কর্তৃপক্ষ', 'লিমিটেড', 'ব্যাংক',
+]);
+
+/**
+ * Single cross-check validator used by manual stage edits, circular saves, and Applicant Copy / Admit Card uploads.
+ * - `errors`: hard conflicts that must block saving (duplicate User ID on another post, invalid User ID with spaces, Status vs Payment contradiction).
+ * - `warnings`: missing User ID / credentials on manual stage changes, overwriting a saved User ID, or PDF-vs-row post / User ID / payment mismatches.
+ */
+export function validateJobCrossCheck(
+  target: Pick<
+    JobRecord,
+    'postName' | 'organization' | 'status' | 'paymentStatus' | 'paymentRef' | 'userId' | 'password' | 'notes'
+  > & { id?: string; rowNumber?: number },
+  allJobs: JobRecord[],
+  opts?: { previous?: JobRecord | null; extractedDoc?: ExtractedApplicantCopy | null }
+): { errors: string[]; warnings: string[] } {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  const rawUid = target.userId.trim();
+  const uid = /^(n\/?a|none|-+)$/i.test(rawUid) ? '' : rawUid.toUpperCase();
+  const prevRaw = (opts?.previous?.userId || '').trim();
+  const prevUid = /^(n\/?a|none|-+)$/i.test(prevRaw) ? '' : prevRaw.toUpperCase();
+
+  if (rawUid && /\s/.test(rawUid)) {
+    errors.push('User ID cannot contain spaces — enter only the ID code (for example, ZKGW2VDL).');
+  }
+
+  if (uid.length >= 3) {
+    const dup = allJobs.find((j) => {
+      const sameRow =
+        (target.rowNumber && j.rowNumber === target.rowNumber) ||
+        (target.id && j.id === target.id);
+      return !sameRow && j.userId.trim().toUpperCase() === uid;
+    });
+    if (dup) {
+      errors.push(
+        `User ID "${uid}" already belongs to another job post: "${dup.postName}"${
+          dup.organization ? ` (${dup.organization})` : ''
+        }. Check that you picked the right job row and User ID.`
+      );
+    }
+  }
+
+  if (
+    (target.status === 'Paid & Confirmed' || target.status === 'Admit Card Ready') &&
+    target.paymentStatus !== 'Paid'
+  ) {
+    errors.push(
+      `Status is "${target.status}", so Payment Status must be "Paid" (currently "${target.paymentStatus}").`
+    );
+  } else if (target.status === 'Applied - Payment Pending' && target.paymentStatus === 'Paid') {
+    errors.push(
+      'Payment Status is "Paid" while Application Status is still "Applied - Payment Pending". Change status to "Paid & Confirmed", or set Payment Status to "Pending".'
+    );
+  }
+
+  const isAppliedStage =
+    target.status === 'Applied - Payment Pending' ||
+    target.status === 'Paid & Confirmed' ||
+    target.status === 'Admit Card Ready' ||
+    target.status === 'Exam Done';
+  const hasDriveDoc =
+    Boolean(opts?.extractedDoc) || /Applicant Copy|Admit Card|drive\.google\.com/i.test(target.notes || '');
+
+  if (isAppliedStage && !uid) {
+    warnings.push(
+      `No User ID is set for "${target.postName || 'this post'}"${
+        !hasDriveDoc ? ' (and no Applicant Copy PDF is uploaded)' : ''
+      }. Most portals require the User ID to pay fees and download the Admit Card.`
+    );
+  }
+  if (
+    target.status === 'Paid & Confirmed' &&
+    !target.paymentRef.trim() &&
+    !opts?.extractedDoc &&
+    !/Applicant Copy \(Paid\)/i.test(target.notes || '')
+  ) {
+    warnings.push('Marked as "Paid & Confirmed" without a Payment Reference (TxID) or Paid Copy PDF.');
+  }
+  if (
+    target.status === 'Admit Card Ready' &&
+    !target.password.trim() &&
+    !opts?.extractedDoc &&
+    !/Admit Card:/i.test(target.notes || '')
+  ) {
+    warnings.push('Marked as "Admit Card Ready" without a saved Password/Key or Admit Card PDF.');
+  }
+
+  if (prevUid && prevUid !== uid && !opts?.extractedDoc) {
+    warnings.push(
+      uid
+        ? `Replaces the saved User ID on "${target.postName}" ("${prevUid}" -> "${uid}"). Make sure it belongs to this post.`
+        : `Clears the previously saved User ID "${prevUid}" from "${target.postName}".`
+    );
+  }
+
+  const ext = opts?.extractedDoc;
+  if (ext) {
+    const extUid = ext.userId.trim().toUpperCase();
+    if (prevUid && extUid && prevUid !== extUid) {
+      warnings.push(
+        `User ID mismatch: this row has "${prevUid}" saved, while the uploaded PDF shows "${extUid}". Verify you picked the right PDF and job post.`
+      );
+    } else if (extUid && uid && extUid !== uid) {
+      warnings.push(`Typed User ID "${uid}" differs from "${extUid}" printed on the uploaded PDF.`);
+    }
+
+    const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const docPosts = [ext.postName, ext.postNameEnglish, ext.postNameBangla].map(norm).filter(Boolean);
+    const rowPost = norm(target.postName);
+
+    if (docPosts.length > 0 && rowPost) {
+      const rowSpecific = rowPost.split(' ').filter((w) => w.length >= 2 && !GENERIC_POST_WORDS.has(w));
+      const matched = docPosts.some((dp) => {
+        if (dp === rowPost || dp.includes(rowPost) || rowPost.includes(dp)) return true;
+        const dpSpecific = dp.split(' ').filter((w) => w.length >= 2 && !GENERIC_POST_WORDS.has(w));
+        if (!dpSpecific.length || !rowSpecific.length) return false;
+        const hits = dpSpecific.filter((w) => rowSpecific.some((rw) => rw === w || (w.length >= 4 && (rw.includes(w) || w.includes(rw))))).length;
+        return hits / Math.min(dpSpecific.length, rowSpecific.length) >= 0.5;
+      });
+      if (!matched) {
+        warnings.push(
+          `Job post mismatch: the PDF says "${
+            ext.postName || ext.postNameEnglish || ext.postNameBangla
+          }", while the selected sheet row is "${target.postName}".`
+        );
+      }
+    }
+
+    const docOrg = norm(ext.organization);
+    const rowOrg = norm(target.organization);
+    if (docOrg && rowOrg && !docOrg.includes(rowOrg) && !rowOrg.includes(docOrg) && !(prevUid && extUid && prevUid === extUid)) {
+      const dWords = docOrg.split(' ').filter((w) => w.length >= 3 && !GENERIC_ORG_WORDS.has(w));
+      const rWords = rowOrg.split(' ').filter((w) => w.length >= 3 && !GENERIC_ORG_WORDS.has(w));
+      if (dWords.length > 0 && rWords.length > 0 && !dWords.some((w) => rWords.includes(w))) {
+        warnings.push(
+          `Organization mismatch: PDF header shows "${ext.organization}", while the selected row is "${target.organization}".`
+        );
+      }
+    }
+
+    if (
+      (ext.documentType === 'applicant_unpaid' || ext.paymentStatus === 'Unpaid') &&
+      target.paymentStatus === 'Paid'
+    ) {
+      warnings.push(
+        'This PDF was detected as UNPAID, while Payment Status is set to "Paid". Upload the Paid Copy or set Payment Status to "Pending".'
+      );
+    }
+  }
+
+  return { errors, warnings };
 }

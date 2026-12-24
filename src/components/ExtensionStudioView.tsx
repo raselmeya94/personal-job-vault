@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { AutofillProfile, SheetMetadata } from '../types';
 import { downloadChromeExtensionZip } from '../lib/extensionBuilder';
+import { notify, notifyError } from '../lib/notify';
 
 interface ExtensionStudioViewProps {
   sheetMeta: SheetMetadata;
@@ -53,8 +54,10 @@ export function ExtensionStudioView({
         chromeExtensionClientId: chromeExtClientId.trim() || undefined,
       });
       setDownloaded(true);
+      notify('success', 'Extension downloaded', 'Unzip it, then load the folder in chrome://extensions (Developer mode > Load unpacked).');
     } catch (err: any) {
       setError(err?.message || 'Could not build the Chrome extension package.');
+      notifyError(err, 'Could not build the extension', 'Could not build the Chrome extension package.');
     } finally {
       setDownloading(false);
     }
@@ -66,7 +69,7 @@ export function ExtensionStudioView({
       setCopiedId(true);
       setTimeout(() => setCopiedId(false), 1500);
     } catch {
-      // ignore
+      notify('warning', 'Could not copy', 'Your browser blocked clipboard access. Select the Sheet ID and copy it manually.');
     }
   };
 

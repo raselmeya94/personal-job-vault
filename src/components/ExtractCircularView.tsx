@@ -30,6 +30,7 @@ import {
 import { generateJobId } from '../lib/googleSheets';
 import { formatTime12h, parseScheduleDateTime } from '../lib/deadlines';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
+import { notify, notifyError } from '../lib/notify';
 
 export type ExtractInputMode = 'upload' | 'url' | 'text';
 
@@ -292,6 +293,7 @@ export function ExtractCircularView({
   ): Promise<{ ok: boolean; error?: string }> => {
     const cleaned = targetUrl.trim();
     if (!cleaned || !isSafeHttpUrl(cleaned)) {
+      notify('warning', 'Invalid PDF link', 'Please enter a valid PDF link starting with https:// or http://.');
       return { ok: false, error: 'Please enter a valid PDF link starting with https:// or http://.' };
     }
 
@@ -315,15 +317,11 @@ export function ExtractCircularView({
       }
 
       if (!res.ok) {
-        let msg = 'Could not load inline preview for this link.';
-        try {
-          const errJson = await res.json();
-          if (errJson?.error) msg = errJson.error;
-        } catch {
-          // ignore parse error
-        }
+        const errJson = await res.json().catch(() => ({}));
+        const msg = errJson?.error || 'Could not load inline preview for this link.';
         replacePreviewBlob(null);
         setPreviewError(msg);
+        notifyError({ ...errJson, message: msg }, 'Could not load the PDF preview');
         return { ok: false, error: msg };
       }
 
@@ -340,6 +338,7 @@ export function ExtractCircularView({
           'That URL returned an HTML webpage instead of a PDF file. Download the PDF and use Upload PDF instead.';
         replacePreviewBlob(null);
         setPreviewError(msg);
+        notify('error', 'That link is not a PDF', msg);
         return { ok: false, error: msg };
       }
 
@@ -361,6 +360,7 @@ export function ExtractCircularView({
       const msg = err?.message || 'Could not load PDF preview.';
       replacePreviewBlob(null);
       setPreviewError(msg);
+      notifyError(err, 'Could not load the PDF preview');
       return { ok: false, error: msg };
     } finally {
       setPreviewLoading(false);
@@ -431,13 +431,20 @@ export function ExtractCircularView({
     if (mode === 'upload') {
       if (!selectedFile) {
         setError('Please select a circular PDF or image file first.');
+        notify('warning', 'No file selected', 'Choose a circular PDF or image to upload first.');
         return;
       }
       if (selectedFile.size > 14 * 1024 * 1024) {
         setError('File exceeds the 14 MB limit. Please upload a smaller PDF or image.');
+        notify('error', 'File is too large', `This file is ${(selectedFile.size / 1048576).toFixed(1)} MB. The limit is 14 MB — compress it or upload a smaller copy.`);
         return;
       }
-      const base64 = await readFileAsBase64(selectedFile);
+      const base64 = await readFileAsBase64(selectedFile).catch(() => '');
+      if (!base64) {
+        setError('Could not read the selected file.');
+        notify('error', 'Could not read the file', 'The browser could not open this file. Re-select it, or try a different copy.');
+        return;
+      }
       body = {
         pdfBase64: base64,
         mimeType: selectedFile.type || 'application/pdf',
@@ -449,6 +456,7 @@ export function ExtractCircularView({
       const cleaned = pdfUrl.trim();
       if (!cleaned || !/^https?:\/\//i.test(cleaned)) {
         setError('Please enter a valid PDF link starting with https:// or http://.');
+        notify('warning', 'Invalid PDF link', 'Please enter a valid PDF link starting with https:// or http://.');
         return;
       }
 
@@ -472,6 +480,7 @@ export function ExtractCircularView({
     } else {
       if (rawText.trim().length < 20) {
         setError('Please paste at least a short paragraph of circular details.');
+        notify('warning', 'Not enough text', 'Paste at least a short paragraph (20+ characters) of the circular details.');
         return;
       }
       body = { rawText: rawText.trim() };
@@ -495,13 +504,33 @@ export function ExtractCircularView({
         return;
       }
 
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(json?.error || 'Could not extract circular details.');
+        throw Object.assign(
+          new Error(json?.error || `The server returned an error (${res.status}). Please try again.`),
+          { title: json?.title, code: json?.code }
+        );
+      }
+      if (!json?.extracted) {
+        throw new Error('The server sent an empty result. Please try again.');
       }
 
       const ext = json.extracted as ExtractedCircular;
       const extractedPosts = ext.additionalPosts || [];
+
+      // Tell the user exactly what could NOT be read, so nothing is saved blindly
+      const missing: string[] = [];
+      if (!ext.organization) missing.push('organization');
+      if (!extractedPosts.length && !ext.postName) missing.push('post name');
+      if (!ext.startDate) missing.push('application start date');
+      if (!ext.endDate) missing.push('application deadline');
+      if (missing.length >= 4) {
+        notify('error', 'Nothing useful was found', 'No organization, post or dates could be read. This may not be a job circular, or the scan is too blurry. Try a clearer copy or paste the text.');
+      } else if (missing.length) {
+        notify('warning', 'Extracted, but some details are missing', `Could not find: ${missing.join(', ')}. Check the PDF preview and fill these in before saving.`, 12000);
+      } else {
+        notify('success', 'Circular extracted', `${extractedPosts.length > 1 ? extractedPosts.length + ' posts' : 'Details'} filled in. Compare with the PDF preview before saving.`);
+      }
       const isMultiPost = extractedPosts.length > 1;
       onSessionChange((prev) => ({
         ...prev,
@@ -533,6 +562,7 @@ export function ExtractCircularView({
         return;
       }
       setError(err?.message || 'Failed to extract circular details.');
+      notifyError(err, 'Extraction failed', 'Failed to extract circular details.');
     } finally {
       abortControllerRef.current = null;
       setExtracting(false);
@@ -697,22 +727,30 @@ export function ExtractCircularView({
       } else {
         const name = (post.postName || '').trim();
         if (!name) continue;
-        records.push(
-          buildJobRecord({
+        records.push({
+          ...buildJobRecord({
             postName: name,
             grade: post.grade || '',
             salary: post.salary || '',
             vacancies: post.vacancies || '',
             qualifications: post.qualifications || '',
             applicationFee: post.applicationFee || '',
-          })
-        );
+          }),
+          // Never copy one post's manual User ID / payment onto other batch-selected posts
+          status: 'Studying',
+          paymentStatus: 'Unpaid',
+          paymentRef: '',
+          userId: '',
+          password: '',
+          appliedAt: '',
+        });
       }
       validIndices.push(idx);
     }
 
     if (!records.length) {
       setError('Selected positions do not have a valid post name.');
+      notify('warning', 'Cannot save yet', 'The selected positions do not have a valid post name.');
       return;
     }
 
@@ -723,6 +761,7 @@ export function ExtractCircularView({
     e.preventDefault();
     if (!draft.postName.trim()) {
       setError('Post name is required before saving to Google Sheets.');
+      notify('warning', 'Post name is required', 'Enter the Job Post Name before saving to Google Sheets.');
       return;
     }
     setError(null);

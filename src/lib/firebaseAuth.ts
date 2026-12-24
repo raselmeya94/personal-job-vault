@@ -23,8 +23,33 @@ for (const scope of WORKSPACE_SCOPES) {
 provider.setCustomParameters({ prompt: 'select_account' });
 
 let isSigningIn = false;
-// In-memory cache only — never store OAuth access tokens in localStorage or sessionStorage
-let cachedAccessToken: string | null = null;
+
+// Google access tokens live ~60 min. Kept in sessionStorage (this tab only, cleared when the
+// tab/browser closes) so a page refresh does not force a new Google sign-in.
+const TOKEN_KEY = 'jobvault_google_token';
+const TOKEN_TTL_MS = 55 * 60 * 1000;
+
+let cachedAccessToken: string | null = (() => {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || 'null');
+    return saved && saved.expiresAt > Date.now() ? (saved.token as string) : null;
+  } catch {
+    return null;
+  }
+})();
+
+export function rememberToken(token: string | null) {
+  cachedAccessToken = token;
+  try {
+    if (token) {
+      sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ token, expiresAt: Date.now() + TOKEN_TTL_MS }));
+    } else {
+      sessionStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // storage blocked — token stays in memory only
+  }
+}
 
 export function initAuth(
   onAuthSuccess?: (user: User, token: string) => void,
@@ -35,11 +60,11 @@ export function initAuth(
       if (cachedAccessToken) {
         onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
-        cachedAccessToken = null;
+        rememberToken(null);
         onAuthFailure?.();
       }
     } else {
-      cachedAccessToken = null;
+      rememberToken(null);
       onAuthFailure?.();
     }
   });
@@ -53,8 +78,8 @@ export async function googleSignIn(): Promise<{ user: User; accessToken: string 
     if (!credential?.accessToken) {
       throw new Error('Could not obtain Google access token. Please try signing in again.');
     }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+    rememberToken(credential.accessToken);
+    return { user: result.user, accessToken: credential.accessToken };
   } finally {
     isSigningIn = false;
   }
@@ -66,5 +91,5 @@ export function getAccessToken(): string | null {
 
 export async function logout(): Promise<void> {
   await auth.signOut();
-  cachedAccessToken = null;
+  rememberToken(null);
 }

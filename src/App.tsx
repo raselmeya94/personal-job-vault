@@ -7,7 +7,7 @@ import {
   type SheetMetadata,
   type SpreadsheetSummary,
 } from './types';
-import { googleSignIn, initAuth, logout } from './lib/firebaseAuth';
+import { googleSignIn, initAuth, logout, rememberToken } from './lib/firebaseAuth';
 import {
   WorkspaceApiError,
   appendJobRecord,
@@ -22,7 +22,7 @@ import {
   saveAutofillProfile,
   updateJobRecord,
 } from './lib/googleSheets';
-import { collectUrgentAlerts, isLockedExpired } from './lib/deadlines';
+import { collectUrgentAlerts, isLockedExpired, validateJobCrossCheck } from './lib/deadlines';
 import {
   mergeDriveNotes,
   sanitizeDriveFolderName,
@@ -49,10 +49,12 @@ import {
 import { ConfirmModal } from './components/ConfirmModal';
 import { AppHeader, type WorkspaceTab } from './components/AppHeader';
 import { AppFooter } from './components/AppFooter';
+import { notify, notifyError } from './lib/notify';
 
 interface PendingConfirmation {
   title: string;
   description: string;
+  warnings?: string[];
   confirmLabel: string;
   tone: 'primary' | 'danger';
   action: () => Promise<void>;
@@ -100,11 +102,6 @@ export default function App() {
   }>({ open: false, job: null });
   const [pendingConfirm, setPendingConfirm] =
     useState<PendingConfirmation | null>(null);
-  const [feedback, setFeedback] = useState<{
-    message: string;
-    tone: 'ok' | 'error';
-  } | null>(null);
-
   // Chrome Extension Web-Connect Bridge state
   const [pendingExtId, setPendingExtId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -157,23 +154,22 @@ export default function App() {
     );
   };
 
+  // Popup notification (see src/lib/notify.tsx)
   const showFeedback = useCallback(
-    (message: string, tone: 'ok' | 'error' = 'ok') => {
-      setFeedback({ message, tone });
-      setTimeout(() => {
-        setFeedback((curr) => (curr?.message === message ? null : curr));
-      }, 4500);
-    },
+    (message: string, tone: 'ok' | 'error' = 'ok') =>
+      tone === 'error' ? notify('error', 'Action not completed', message) : notify('success', message),
     []
   );
 
   const handleAuthExpired = useCallback(() => {
+    rememberToken(null);
     setToken(null);
     setUser(null);
     setNeedsAuth(true);
     setAuthNotice(
       'Your Google session expired. Please sign in again to continue.'
     );
+    notify('warning', 'Session expired', 'Your Google session expired. Please sign in again to continue.');
   }, []);
 
   const loadWorkspaceData = useCallback(
@@ -194,6 +190,7 @@ export default function App() {
           return;
         }
         setJobsError(err?.message || 'Could not load data from Google Sheets.');
+        notifyError(err, 'Could not load your applications', 'Could not load data from Google Sheets.');
       } finally {
         setJobsLoading(false);
       }
@@ -263,6 +260,7 @@ export default function App() {
                 createErr?.message ||
                   'Could not automatically create your personal Google Sheet.'
               );
+              notifyError(createErr, 'Could not create your Google Sheet', 'Could not automatically create your personal Google Sheet.');
             } finally {
               setSheetBusy(false);
             }
@@ -276,6 +274,7 @@ export default function App() {
         setSheetError(
           err?.message || 'Could not list your Google Drive spreadsheets.'
         );
+        notifyError(err, 'Could not list your spreadsheets', 'Could not list your Google Drive spreadsheets.');
       } finally {
         setSheetsLoading(false);
       }
@@ -314,10 +313,17 @@ export default function App() {
       setNeedsAuth(false);
       await loadSheetList(result.accessToken, true);
     } catch (err: any) {
-      setAuthNotice(
-        err?.message ||
-          'Sign-in was cancelled or blocked. Please allow pop-ups and try again.'
-      );
+      const msg =
+        err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request'
+          ? 'The sign-in window was closed before finishing. Click "Sign in" and complete the Google login.'
+          : err?.code === 'auth/popup-blocked'
+            ? 'Your browser blocked the Google sign-in pop-up. Allow pop-ups for this site and try again.'
+            : err?.code === 'auth/unauthorized-domain'
+              ? 'This domain is not authorized in Firebase. Add it under Firebase > Authentication > Settings > Authorized domains.'
+              : err?.message ||
+                'Sign-in was cancelled or blocked. Please allow pop-ups and try again.';
+      setAuthNotice(msg);
+      notify('error', 'Google sign-in failed', msg);
     } finally {
       setIsLoggingIn(false);
     }
@@ -363,6 +369,7 @@ export default function App() {
         return;
       }
       setSheetError(err?.message || 'Could not create spreadsheet.');
+      notifyError(err, 'Could not create spreadsheet', 'Could not create spreadsheet.');
     } finally {
       setSheetBusy(false);
     }
@@ -390,6 +397,7 @@ export default function App() {
       setSheetError(
         err?.message || 'Could not open that spreadsheet. Check access and ID.'
       );
+      notifyError(err, 'Could not open that spreadsheet', 'Check that you have access to it and the link/ID is correct.');
     } finally {
       setSheetBusy(false);
     }
@@ -407,7 +415,7 @@ export default function App() {
         handleAuthExpired();
         return;
       }
-      showFeedback(err?.message || 'Google Sheets update failed.', 'error');
+      notifyError(err, 'Google Sheets update failed', 'Your change was not saved. Please try again.');
       setPendingConfirm(null);
     } finally {
       setMutating(false);
@@ -427,6 +435,11 @@ export default function App() {
 
   const requestSaveNewJob = (record: JobRecord, sourcePostIdx?: number) => {
     if (!token || !sheetMeta) return;
+    const check = validateJobCrossCheck(record, jobs);
+    if (check.errors.length > 0) {
+      notify('error', 'Cannot save application', check.errors[0]);
+      return;
+    }
     const stayOnExtract =
       sourcePostIdx !== undefined && extractSession.posts.length > 1;
     setPendingConfirm({
@@ -434,6 +447,7 @@ export default function App() {
       description: `Append "${record.postName}"${
         record.organization ? ` (${record.organization})` : ''
       } to the "${sheetMeta.applicationsTabName}" tab of "${sheetMeta.title}".`,
+      warnings: check.warnings,
       confirmLabel: 'Save row',
       tone: 'primary',
       action: async () => {
@@ -460,6 +474,15 @@ export default function App() {
     sourcePostIndices: number[]
   ) => {
     if (!token || !sheetMeta || !records.length) return;
+    const batchWarnings: string[] = [];
+    for (const r of records) {
+      const check = validateJobCrossCheck(r, jobs);
+      if (check.errors.length > 0) {
+        notify('error', 'Cannot save batch', check.errors[0]);
+        return;
+      }
+      batchWarnings.push(...check.warnings);
+    }
     const previewNames = records
       .slice(0, 4)
       .map((r) => `"${r.postName}"`)
@@ -468,6 +491,7 @@ export default function App() {
     setPendingConfirm({
       title: `Add ${records.length} application${records.length > 1 ? 's' : ''} to Google Sheet?`,
       description: `Append ${previewNames}${moreText} to the "${sheetMeta.applicationsTabName}" tab of "${sheetMeta.title}".`,
+      warnings: batchWarnings,
       confirmLabel: `Save ${records.length} row${records.length > 1 ? 's' : ''}`,
       tone: 'primary',
       action: async () => {
@@ -504,6 +528,15 @@ export default function App() {
       }
     }
 
+    const check =
+      existing && isLockedExpired(existing)
+        ? { errors: [] as string[], warnings: [] as string[] }
+        : validateJobCrossCheck(updated, jobs, { previous: existing || null });
+    if (check.errors.length > 0) {
+      notify('error', 'Cannot update row', check.errors[0]);
+      return;
+    }
+
     const summaryParts: string[] = [];
     if (existing) {
       if (updated.postName !== existing.postName) summaryParts.push(`Post: ${updated.postName}`);
@@ -527,6 +560,7 @@ export default function App() {
     setPendingConfirm({
       title: 'Update row in Google Sheet?',
       description: `Update row ${updated.rowNumber} for "${updated.postName}" (${detailsText}) inside "${sheetMeta.title}".`,
+      warnings: check.warnings,
       confirmLabel: 'Confirm update',
       tone: 'primary',
       action: async () => {
@@ -589,6 +623,21 @@ export default function App() {
       return;
     }
 
+    const uploadCheck = validateJobCrossCheck(
+      {
+        ...submission.job,
+        status: submission.nextStatus,
+        paymentStatus: submission.nextPaymentStatus,
+        userId: submission.userId || submission.job.userId,
+      },
+      jobs,
+      { previous: submission.job, extractedDoc: submission.extracted }
+    );
+    if (uploadCheck.errors.length > 0) {
+      notify('error', 'Cross-check failed', uploadCheck.errors[0]);
+      return;
+    }
+
     const folderName = sanitizeDriveFolderName(submission.job.postName);
     const noteLabel =
       submission.documentType === 'admit_card'
@@ -604,6 +653,7 @@ export default function App() {
       description: `Upload "${submission.desiredFileName}" into "JobVault Documents / ${folderName}" in your Google Drive, and update "${submission.job.postName}" to "${submission.nextStatus}" (Payment: ${submission.nextPaymentStatus}${
         submission.userId ? `, User ID: ${submission.userId}` : ''
       }) inside "${sheetMeta.title}".`,
+      warnings: uploadCheck.warnings,
       confirmLabel: 'Upload & Update',
       tone: 'primary',
       action: async () => {
@@ -638,7 +688,18 @@ export default function App() {
           updatedAt: new Date().toISOString(),
         };
 
-        await updateJobRecord(token, sheetMeta, updatedJob);
+        try {
+          await updateJobRecord(token, sheetMeta, updatedJob);
+        } catch (sheetErr: any) {
+          if (sheetErr instanceof WorkspaceApiError && sheetErr.status === 401) throw sheetErr;
+          notify(
+            'warning',
+            'Uploaded, but the sheet was not updated',
+            `"${uploaded.fileName}" is saved in Drive folder "${uploaded.folderName}", but the status in Google Sheets could not be updated (${sheetErr?.message || 'unknown error'}). Update the status manually.`
+          );
+          setUploadCopyModal({ open: false, job: null });
+          return;
+        }
         const rows = await fetchJobRecords(token, sheetMeta);
         setJobs(rows);
         setUploadCopyModal({ open: false, job: null });
@@ -740,21 +801,6 @@ export default function App() {
         </div>
       )}
 
-      {feedback && (
-        <div className="mx-auto max-w-7xl px-6 pt-4">
-          <div
-            role="status"
-            className={`rounded-md border px-4 py-2.5 text-sm ${
-              feedback.tone === 'error'
-                ? 'border-red-200 bg-red-50 text-red-800'
-                : 'border-teal-200 bg-teal-50 text-teal-900'
-            }`}
-          >
-            {feedback.message}
-          </div>
-        </div>
-      )}
-
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-7 sm:px-6 sm:py-8">
         {!sheetMeta ? (
           <SheetConnector
@@ -789,8 +835,19 @@ export default function App() {
             onRequestUpdate={requestUpdateJob}
             onRequestDelete={requestDeleteJob}
           />
-        ) : activeTab === 'extract' ? (
-          token && (
+        ) : activeTab === 'extract' ? null : activeTab === 'profile' ? (
+          <AutofillProfileView
+            profile={profile}
+            saving={mutating}
+            onRequestSave={requestSaveProfile}
+          />
+        ) : (
+          <ExtensionStudioView sheetMeta={sheetMeta} profile={profile} />
+        )}
+
+        {/* Kept mounted (only hidden) so a running extraction, its progress and the PDF preview survive tab switches */}
+        {sheetMeta && token && (
+          <div className={activeTab === 'extract' ? '' : 'hidden'}>
             <ExtractCircularView
               token={token}
               saving={mutating}
@@ -801,15 +858,7 @@ export default function App() {
               onViewLedger={() => handleNavigate('ledger')}
               onAuthExpired={handleAuthExpired}
             />
-          )
-        ) : activeTab === 'profile' ? (
-          <AutofillProfileView
-            profile={profile}
-            saving={mutating}
-            onRequestSave={requestSaveProfile}
-          />
-        ) : (
-          <ExtensionStudioView sheetMeta={sheetMeta} profile={profile} />
+          </div>
         )}
       </main>
 
@@ -832,6 +881,7 @@ export default function App() {
         open={Boolean(pendingConfirm)}
         title={pendingConfirm?.title || ''}
         description={pendingConfirm?.description || ''}
+        warnings={pendingConfirm?.warnings}
         confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
         tone={pendingConfirm?.tone || 'primary'}
         busy={mutating}

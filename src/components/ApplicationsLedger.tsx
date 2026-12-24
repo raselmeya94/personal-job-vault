@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   Calendar,
   Check,
@@ -35,8 +36,10 @@ import {
   getStudyingUrgencyStyle,
   isLockedExpired,
   parseScheduleDateTime,
+  validateJobCrossCheck,
 } from '../lib/deadlines';
 import { parseDriveLinksFromNotes } from '../lib/googleDrive';
+import { notify } from '../lib/notify';
 
 export type LedgerFilterKey = 'all' | 'studying' | 'pending' | 'ready' | 'done';
 
@@ -213,6 +216,14 @@ export function ApplicationsLedger({
 
   const editingOriginalLocked = editingOriginal ? isLockedExpired(editingOriginal) : false;
 
+  const editCheck = useMemo(
+    () =>
+      editingJob && !editingOriginalLocked
+        ? validateJobCrossCheck(editingJob, jobs, { previous: editingOriginal })
+        : { errors: [], warnings: [] },
+    [editingJob, editingOriginalLocked, jobs, editingOriginal]
+  );
+
   const handleStatusChange = (nextStatus: ApplicationStatus) => {
     if (editingOriginalLocked) return;
     setEditingJob((prev) => {
@@ -242,11 +253,18 @@ export function ApplicationsLedger({
     const postNameTrimmed = editingJob.postName.trim();
     if (!postNameTrimmed) {
       setEditTab('details');
+      notify('warning', 'Post name is required', 'Enter the Job Post Name in the Job Details tab.');
+      return;
+    }
+
+    const locked = editingOriginal ? isLockedExpired(editingOriginal) : false;
+    if (!locked && editCheck.errors.length > 0) {
+      setEditTab('status');
+      notify('error', 'Cannot save stage update', editCheck.errors[0]);
       return;
     }
 
     const nowIso = new Date().toISOString();
-    const locked = editingOriginal ? isLockedExpired(editingOriginal) : false;
     const shouldStampApplied =
       !locked &&
       (editingJob.status === 'Applied - Payment Pending' ||
@@ -994,6 +1012,31 @@ export function ApplicationsLedger({
                               className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                             />
                           </label>
+
+                          {editCheck.errors.length > 0 && (
+                            <div
+                              role="alert"
+                              className="sm:col-span-2 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs leading-relaxed text-red-900"
+                            >
+                              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-700" />
+                              <div className="space-y-1">
+                                {editCheck.errors.map((errMsg, i) => (
+                                  <p key={i}>{errMsg}</p>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {editCheck.errors.length === 0 && editCheck.warnings.length > 0 && (
+                            <div className="sm:col-span-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-950">
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                              <div className="space-y-1">
+                                {editCheck.warnings.map((warnMsg, i) => (
+                                  <p key={i}>{warnMsg}</p>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </>
                       )}
                     </>
