@@ -1,4 +1,5 @@
 import { WorkspaceApiError } from './googleSheets';
+import type { ApplicantDocumentType } from '../types';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
@@ -246,4 +247,53 @@ export function mergeDriveNotes(
 
   const added = normalizedUpdates.map((u) => `${u.prefix}: ${u.value.trim()}`);
   return [...kept, ...added].join('\n');
+}
+
+export function extractDriveFileId(url: string): string | null {
+  if (!url) return null;
+  const pathMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (pathMatch?.[1]) return pathMatch[1];
+  try {
+    const parsed = new URL(url);
+    const idParam = parsed.searchParams.get('id');
+    if (idParam && /^[a-zA-Z0-9_-]{10,}$/.test(idParam)) return idParam;
+  } catch {
+    // ignore invalid URL
+  }
+  return null;
+}
+
+export function findStoredDocForType(
+  notes: string,
+  docType: ApplicantDocumentType
+): ParsedDriveLink | null {
+  const links = parseDriveLinksFromNotes(notes);
+  if (docType === 'applicant_unpaid') {
+    return links.find((l) => l.kind === 'unpaid') || null;
+  }
+  if (docType === 'applicant_paid') {
+    return links.find((l) => l.kind === 'paid') || null;
+  }
+  if (docType === 'admit_card') {
+    return links.find((l) => l.kind === 'admit') || null;
+  }
+  return null;
+}
+
+export async function trashDriveFile(token: string, fileId: string): Promise<boolean> {
+  if (!fileId) return false;
+  try {
+    const res = await fetch(`${DRIVE_API}/files/${encodeURIComponent(fileId)}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ trashed: true }),
+    });
+    if (res.ok || res.status === 404) return true;
+    return false;
+  } catch {
+    return false;
+  }
 }

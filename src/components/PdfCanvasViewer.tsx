@@ -15,6 +15,7 @@ interface PdfCanvasViewerProps {
   externalUrl?: string | null;
   onPageCount?: (count: number) => void;
   onRetry?: () => void;
+  onSwitchToNative?: () => void;
 }
 
 /**
@@ -29,6 +30,7 @@ export function PdfCanvasViewer({
   externalUrl,
   onPageCount,
   onRetry,
+  onSwitchToNative,
 }: PdfCanvasViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -148,6 +150,15 @@ export function PdfCanvasViewer({
             {error || 'Could not render this PDF inline.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
+            {onSwitchToNative && (
+              <button
+                type="button"
+                onClick={onSwitchToNative}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Try Browser Viewer
+              </button>
+            )}
             {onRetry && (
               <button
                 type="button"

@@ -24,8 +24,10 @@ import {
 } from './lib/googleSheets';
 import { collectUrgentAlerts, isLockedExpired, validateJobCrossCheck } from './lib/deadlines';
 import {
+  extractDriveFileId,
   mergeDriveNotes,
   sanitizeDriveFolderName,
+  trashDriveFile,
   uploadJobDocumentToDrive,
 } from './lib/googleDrive';
 import { SignedOutLanding } from './components/SignedOutLanding';
@@ -648,13 +650,29 @@ export default function App() {
             ? 'Applicant Copy (Unpaid)'
             : 'Application Document';
 
+    const details: string[] = [];
+    if (submission.replaceExistingUrl) {
+      details.push(`replaces existing ${noteLabel} (old file moves to Drive Trash)`);
+    }
+    if (
+      submission.correctedFromUserId &&
+      submission.userId &&
+      submission.correctedFromUserId !== submission.userId
+    ) {
+      details.push(`corrects User ID ${submission.correctedFromUserId} → ${submission.userId}`);
+    } else if (submission.userId) {
+      details.push(`User ID: ${submission.userId}`);
+    }
+
     setPendingConfirm({
-      title: 'Save PDF to Google Drive & update status?',
+      title: submission.replaceExistingUrl
+        ? `Replace existing ${noteLabel} in Drive?`
+        : 'Save PDF to Google Drive & update status?',
       description: `Upload "${submission.desiredFileName}" into "JobVault Documents / ${folderName}" in your Google Drive, and update "${submission.job.postName}" to "${submission.nextStatus}" (Payment: ${submission.nextPaymentStatus}${
-        submission.userId ? `, User ID: ${submission.userId}` : ''
+        details.length ? ` · ${details.join(' · ')}` : ''
       }) inside "${sheetMeta.title}".`,
       warnings: uploadCheck.warnings,
-      confirmLabel: 'Upload & Update',
+      confirmLabel: submission.replaceExistingUrl ? 'Replace & Update' : 'Upload & Update',
       tone: 'primary',
       action: async () => {
         const uploaded = await uploadJobDocumentToDrive(
@@ -663,6 +681,14 @@ export default function App() {
           submission.file,
           submission.desiredFileName
         );
+
+        let replacedOld = false;
+        if (submission.replaceExistingUrl) {
+          const oldId = extractDriveFileId(submission.replaceExistingUrl);
+          if (oldId && oldId !== uploaded.fileId) {
+            replacedOld = await trashDriveFile(token, oldId);
+          }
+        }
 
         const noteUpdates: Array<{ prefix: string; value: string }> = [
           { prefix: 'Drive Folder', value: uploaded.folderUrl },
@@ -676,6 +702,16 @@ export default function App() {
         }
         if (submission.examDateHint && submission.documentType === 'admit_card') {
           noteUpdates.push({ prefix: 'Exam Info', value: submission.examDateHint });
+        }
+        if (
+          submission.correctedFromUserId &&
+          submission.userId &&
+          submission.correctedFromUserId !== submission.userId
+        ) {
+          noteUpdates.push({
+            prefix: 'User ID Corrected',
+            value: `${submission.correctedFromUserId} -> ${submission.userId}`,
+          });
         }
 
         const updatedJob: JobRecord = {
@@ -704,7 +740,13 @@ export default function App() {
         setJobs(rows);
         setUploadCopyModal({ open: false, job: null });
         showFeedback(
-          `Saved "${uploaded.fileName}" to Drive folder "${uploaded.folderName}" and upgraded status to ${submission.nextStatus}.`
+          replacedOld
+            ? `Replaced old ${noteLabel} (moved to Drive Trash) with "${uploaded.fileName}" and updated status to ${submission.nextStatus}.`
+            : submission.correctedFromUserId &&
+                submission.userId &&
+                submission.correctedFromUserId !== submission.userId
+              ? `Saved "${uploaded.fileName}" and corrected User ID (${submission.correctedFromUserId} → ${submission.userId}).`
+              : `Saved "${uploaded.fileName}" to Drive folder "${uploaded.folderName}" and upgraded status to ${submission.nextStatus}.`
         );
       },
     });

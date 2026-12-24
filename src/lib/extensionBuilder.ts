@@ -68,7 +68,7 @@ function buildManifest(options: ExtensionBuildOptions) {
   const manifest: Record<string, any> = {
     manifest_version: 3,
     name: 'JobVault — Personal Job Tracker',
-    version: '1.8.0',
+    version: '1.8.2',
     description:
       'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, 2-stage background circular extraction, quick Applicant Copy / Admit Card Drive upload with auto stage upgrade, autofill portals, admit-card keys, and 72-hour unpaid payment alerts.',
     permissions: [
@@ -431,6 +431,15 @@ function buildPopupHtml(): string {
                 <label>User ID <input id="docUserId" type="text" placeholder="e.g. ZKGW2VDL" /></label>
                 <label>Applied At <input id="docAppliedAt" type="text" placeholder="ISO / BST time" /></label>
               </div>
+            </div>
+            <div id="docStoredBox" class="doc-stored hidden mt-sm"></div>
+            <div id="docValidationBox" class="doc-val-box hidden mt-sm">
+              <ul id="docValidationList" class="doc-val-list"></ul>
+              <div id="docActionRow" class="doc-action-row hidden"></div>
+              <label id="docOverrideWrap" class="checkbox-row doc-override hidden">
+                <input id="docOverrideCheck" type="checkbox" />
+                <span id="docOverrideLabel">I verified these details against the Ledger and want to save anyway.</span>
+              </label>
             </div>
             <div id="docPathPreview" class="doc-path"></div>
             <button id="saveDocBtn" class="btn-primary full mt-sm" type="button">Save to Drive &amp; Update Job</button>
@@ -1101,6 +1110,27 @@ input:focus, select:focus, textarea:focus {
   color: #475569;
   word-break: break-all;
 }
+.doc-val-box {
+  padding: 8px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.doc-val-box.ok { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+.doc-val-box.info { background: #f0f9ff; border-color: #7dd3fc; color: #0c4a6e; }
+.doc-val-box.warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+.doc-val-box.err { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+.doc-val-list { margin: 0; padding-left: 15px; display: flex; flex-direction: column; gap: 3px; }
+.doc-action-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.doc-mini-btn { border: 1px solid var(--border); background: #fff; color: #1e293b; border-radius: 5px; padding: 4px 8px; font-size: 10px; font-weight: 600; cursor: pointer; }
+.doc-mini-btn.primary { background: var(--teal); border-color: var(--teal); color: #fff; }
+.doc-mini-btn.warn-active { background: #b45309; border-color: #b45309; color: #fff; }
+.doc-mini-btn.sky-active { background: #0369a1; border-color: #0369a1; color: #fff; }
+.doc-stored { padding: 6px 8px; border-radius: 6px; background: #f8fafc; border: 1px solid var(--border); font-size: 10px; color: #334155; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.doc-stored-tag { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); background: #fff; color: var(--teal); font-weight: 600; text-decoration: none; cursor: pointer; }
+.doc-stored-tag.dup { background: #fef3c7; border-color: #fcd34d; color: #92400e; }
+.doc-override { margin-top: 7px; padding-top: 6px; border-top: 1px solid rgba(185, 28, 28, 0.2); font-size: 10.5px; font-weight: 600; color: #7f1d1d; }
 .checkbox-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: #334155; line-height: 1.4; }
 .checkbox-row input { width: auto; margin-top: 2px; accent-color: var(--teal); }
 .helper { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
@@ -2460,9 +2490,10 @@ async function loadJobs() {
     opt.textContent = label;
     sel.appendChild(opt);
     if (docSel) {
+      const uidTag = String(item.row[16] || '').trim() ? ' [' + String(item.row[16]).trim().toUpperCase() + ']' : '';
       const dopt = document.createElement('option');
       dopt.value = String(idx);
-      dopt.textContent = label;
+      dopt.textContent = (item.row[2] || 'Untitled') + ' (' + (item.row[13] || 'Studying') + ')' + uidTag + (item.row[1] ? ' — ' + item.row[1] : '');
       docSel.appendChild(dopt);
     }
   });
@@ -2513,6 +2544,11 @@ function buildDocFileName(docType, userId, file) {
   return sanitizeDriveFileName(file ? file.name : 'document.pdf');
 }
 
+const DOC_STOP_WORDS = new Set(['of', 'the', 'and', 'for', 'in', 'to', 'on', 'at', 'by', 'or', 'a', 'an', 'cum', 'cam', 'ও', 'এবং', 'অব', 'কাম', 'এর', 'সহ']);
+const DOC_ORG_STOP_WORDS = new Set(['of', 'the', 'and', 'for', 'in', 'to', 'ministry', 'department', 'directorate', 'office', 'bangladesh', 'government', 'govt', 'gov', 'bd', 'head', 'dhaka', 'মন্ত্রণালয়', 'অধিদপ্তর', 'কার্যালয়', 'প্রধান', 'ঢাকা', 'বাংলাদেশ', 'এর', 'ও', 'এবং', 'অধীন', 'একটি']);
+let docDuplicateAction = 'undecided';
+let docUserIdChoice = 'pdf';
+
 function normDocText(s) {
   return String(s || '')
     .toLowerCase()
@@ -2521,10 +2557,127 @@ function normDocText(s) {
     .trim();
 }
 
+function docMeaningfulTokens(s, stopSet) {
+  const sw = stopSet || DOC_STOP_WORDS;
+  return normDocText(s)
+    .split(' ')
+    .filter((t) => t.length >= 2 && !sw.has(t));
+}
+
+function checkDocOrgMismatch(pdfOrgRaw, jobOrgRaw) {
+  const pdfOrg = normDocText(pdfOrgRaw);
+  const jobOrg = normDocText(jobOrgRaw);
+  if (pdfOrg.length < 4 || jobOrg.length < 4) return false;
+  if (pdfOrg.includes(jobOrg) || jobOrg.includes(pdfOrg)) return false;
+  const pdfBn = /[\\u0980-\\u09FF]/.test(pdfOrg);
+  const jobBn = /[\\u0980-\\u09FF]/.test(jobOrg);
+  if (pdfBn !== jobBn) return false;
+  const pTok = docMeaningfulTokens(pdfOrgRaw, DOC_ORG_STOP_WORDS);
+  const jTok = docMeaningfulTokens(jobOrgRaw, DOC_ORG_STOP_WORDS);
+  if (!pTok.length || !jTok.length) return false;
+  const jSet = new Set(jTok);
+  return !pTok.some((t) => jSet.has(t));
+}
+
+function parseDocLinksFromNotes(notes) {
+  if (!notes) return [];
+  const results = [];
+  const seen = new Set();
+  String(notes).split(/\\r?\\n/).forEach((rawLine) => {
+    const line = rawLine.trim();
+    const m = line.match(/https:\\/\\/drive\\.google\\.com\\/[^\\s]+/i);
+    if (!m) return;
+    const url = m[0].replace(/[),.;]+$/, '');
+    if (seen.has(url)) return;
+    seen.add(url);
+    const low = line.toLowerCase();
+    if (low.startsWith('drive folder:') || url.includes('/folders/')) results.push({ label: 'Drive folder', url, kind: 'folder' });
+    else if (low.startsWith('admit card:')) results.push({ label: 'Admit Card', url, kind: 'admit' });
+    else if (low.startsWith('applicant copy (paid):')) results.push({ label: 'Paid Copy', url, kind: 'paid' });
+    else if (low.startsWith('applicant copy (unpaid):')) results.push({ label: 'Unpaid Copy', url, kind: 'unpaid' });
+    else results.push({ label: 'Drive PDF', url, kind: 'file' });
+  });
+  return results;
+}
+
+function findExistingDocForType(notes, docType) {
+  const links = parseDocLinksFromNotes(notes);
+  if (docType === 'applicant_unpaid') return links.find((l) => l.kind === 'unpaid') || null;
+  if (docType === 'applicant_paid') return links.find((l) => l.kind === 'paid') || null;
+  if (docType === 'admit_card') return links.find((l) => l.kind === 'admit') || null;
+  return null;
+}
+
+function extractDriveFileId(url) {
+  if (!url) return null;
+  const m = String(url).match(/\\/file\\/d\\/([a-zA-Z0-9_-]{10,})/);
+  if (m && m[1]) return m[1];
+  try {
+    const parsed = new URL(url);
+    const id = parsed.searchParams.get('id');
+    if (id && /^[a-zA-Z0-9_-]{10,}$/.test(id)) return id;
+  } catch (_) {}
+  return null;
+}
+
+async function trashDriveFile(fileId) {
+  if (!fileId) return false;
+  try {
+    const res = await fetch(DRIVE_API + '/' + encodeURIComponent(fileId), {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trashed: true }),
+    });
+    return res.ok || res.status === 404;
+  } catch (_) {
+    return false;
+  }
+}
+
+function computeDocPostMatch(ext, jobPostName) {
+  const jobPost = normDocText(jobPostName);
+  const candidates = ext
+    ? [ext.postName, ext.postNameEnglish, ext.postNameBangla]
+        .map((raw) => ({ raw: String(raw || '').trim(), norm: normDocText(raw) }))
+        .filter((item) => item.norm.length > 0)
+    : [];
+  if (!candidates.length || !jobPost) {
+    return { score: 0, level: 'unknown', bestPdfLabel: candidates[0]?.raw || '' };
+  }
+  const jobTokens = docMeaningfulTokens(jobPostName);
+  let bestScore = 0;
+  let bestPdfLabel = candidates[0].raw;
+  candidates.forEach((item) => {
+    let cs = 0;
+    if (jobPost === item.norm) {
+      cs = 100;
+    } else if (Math.min(jobPost.length, item.norm.length) >= 4 && (jobPost.includes(item.norm) || item.norm.includes(jobPost))) {
+      const ratio = Math.min(jobPost.length, item.norm.length) / Math.max(jobPost.length, item.norm.length);
+      cs = ratio >= 0.6 ? 80 : 65;
+    } else {
+      const pdfTokens = docMeaningfulTokens(item.raw);
+      if (pdfTokens.length > 0 && jobTokens.length > 0) {
+        const jobSet = new Set(jobTokens);
+        const hits = pdfTokens.filter((t) => jobSet.has(t)).length;
+        if (hits > 0) {
+          const recall = hits / pdfTokens.length;
+          const precision = hits / jobTokens.length;
+          cs = Math.round(((recall + precision) / 2) * 58);
+        }
+      }
+    }
+    if (cs > bestScore) {
+      bestScore = cs;
+      bestPdfLabel = item.raw;
+    }
+  });
+  const level = bestScore >= 65 ? 'match' : bestScore >= 35 ? 'partial' : 'mismatch';
+  return { score: bestScore, level, bestPdfLabel };
+}
+
 function findBestJobIndexForDoc(ext) {
   if (!loadedJobs.length || !ext) return -1;
   const targetUid = String(ext.userId || '').trim().toUpperCase();
-  const names = [ext.postName, ext.postNameEnglish, ext.postNameBangla].map(normDocText).filter(Boolean);
   const extOrg = normDocText(ext.organization);
 
   let bestIdx = -1;
@@ -2535,24 +2688,21 @@ function findBestJobIndexForDoc(ext) {
     const status = String(r[13] || 'Studying');
     if (status === 'Expired') return;
     let score = 0;
-    const jobPost = normDocText(r[2]);
     const jobOrg = normDocText(r[1]);
     const jobUid = String(r[16] || '').trim().toUpperCase();
+    const uidMatched = Boolean(targetUid && jobUid && jobUid === targetUid);
+    const nameMatch = computeDocPostMatch(ext, r[2]);
 
-    if (targetUid && jobUid && jobUid === targetUid) score += 200;
+    // Never auto-match solely on organization or status without real identity evidence
+    if (!uidMatched && nameMatch.score < 35) return;
 
-    names.forEach((n) => {
-      if (!n || !jobPost) return;
-      if (jobPost === n) score += 100;
-      else if (jobPost.includes(n) || n.includes(jobPost)) score += 65;
-      else {
-        const tokens = n.split(' ').filter((t) => t.length >= 2);
-        const hits = tokens.filter((t) => jobPost.includes(t)).length;
-        if (hits > 0 && tokens.length > 0) score += Math.round((hits / tokens.length) * 40);
-      }
-    });
+    if (uidMatched) score += 200;
+    // Add best post-name score exactly once (no double-counting)
+    score += nameMatch.score;
 
-    if (extOrg && jobOrg && (jobOrg.includes(extOrg) || extOrg.includes(jobOrg))) score += 25;
+    if (extOrg && jobOrg && Math.min(extOrg.length, jobOrg.length) >= 4 && (jobOrg.includes(extOrg) || extOrg.includes(jobOrg))) {
+      score += 25;
+    }
     if (ext.documentType === 'applicant_unpaid' && status === 'Studying') score += 15;
     else if (ext.documentType === 'applicant_paid' && status === 'Applied - Payment Pending') score += 15;
     else if (ext.documentType === 'admit_card' && (status === 'Paid & Confirmed' || status === 'Applied - Payment Pending')) score += 15;
@@ -2563,7 +2713,286 @@ function findBestJobIndexForDoc(ext) {
     }
   });
 
-  return bestScore >= 20 ? bestIdx : -1;
+  return bestIdx;
+}
+
+function evaluateDocValidation() {
+  const idxVal = $('docJobSelect').value;
+  const selectedIdx = idxVal !== '' ? Number(idxVal) : -1;
+  const item = selectedIdx >= 0 ? loadedJobs[selectedIdx] : null;
+  const userId = $('docUserId').value.trim().toUpperCase();
+  const extractedUid = String(extractedDocInfo?.userId || '').trim().toUpperCase();
+  const appliedAt = $('docAppliedAt').value.trim();
+
+  const bestIdx = extractedDocInfo ? findBestJobIndexForDoc(extractedDocInfo) : -1;
+  const suggestedIdx = bestIdx >= 0 && bestIdx !== selectedIdx ? bestIdx : -1;
+
+  const dupIdx = userId
+    ? loadedJobs.findIndex((j, idx) => idx !== selectedIdx && String(j.row?.[16] || '').trim().toUpperCase() === userId)
+    : -1;
+  const dupItem = dupIdx >= 0 ? loadedJobs[dupIdx] : null;
+
+  const existingRowUid = item ? String(item.row?.[16] || '').trim().toUpperCase() : '';
+  const postMatch = item ? computeDocPostMatch(extractedDocInfo, item.row?.[2] || '') : { score: 0, level: 'unknown', bestPdfLabel: '' };
+  const isSamePost = postMatch.level === 'match' || postMatch.level === 'partial';
+  const hasUidCorrection = Boolean(item && isSamePost && existingRowUid && extractedUid && existingRowUid !== extractedUid);
+  const rowUidConflict = Boolean(item && !hasUidCorrection && userId && existingRowUid && existingRowUid !== userId);
+  const rowUidMatched = Boolean(item && userId && existingRowUid && existingRowUid === userId);
+  const pdfUidDiffers = Boolean(!hasUidCorrection && extractedUid && userId && extractedUid !== userId);
+  const orgMismatch = Boolean(item && extractedDocInfo?.organization && item.row?.[1] && checkDocOrgMismatch(extractedDocInfo.organization, item.row[1]));
+
+  const storedLinks = item ? parseDocLinksFromNotes(item.row?.[18] || '') : [];
+  const existingSameDoc = item ? findExistingDocForType(item.row?.[18] || '', selectedDocType) : null;
+  const hasHigherDoc = Boolean(selectedDocType === 'applicant_unpaid' && storedLinks.some((l) => l.kind === 'paid' || l.kind === 'admit'));
+
+  const currStatus = item ? String(item.row?.[13] || 'Studying') : '';
+  const stageWarning = Boolean(
+    item && selectedDocType === 'applicant_unpaid' && (hasHigherDoc || currStatus === 'Paid & Confirmed' || currStatus === 'Admit Card Ready' || currStatus === 'Exam Done')
+  );
+  const studyingJump = Boolean(item && currStatus === 'Studying' && (selectedDocType === 'applicant_paid' || selectedDocType === 'admit_card'));
+
+  const tsMs = appliedAt ? new Date(appliedAt).getTime() : NaN;
+  const timestampInvalid = Boolean(appliedAt && Number.isNaN(tsMs));
+  const paymentExpired = Boolean(selectedDocType === 'applicant_unpaid' && !Number.isNaN(tsMs) && Date.now() - tsMs > 72 * 60 * 60 * 1000);
+  const isPostMismatch = postMatch.level === 'mismatch';
+  const isDuplicateDoc = Boolean(existingSameDoc);
+  const isCorrectingUid = Boolean(hasUidCorrection && docUserIdChoice === 'pdf' && userId && userId !== existingRowUid);
+
+  return {
+    item,
+    selectedIdx,
+    suggestedIdx,
+    userId,
+    extractedUid,
+    dupIdx,
+    dupItem,
+    existingRowUid,
+    hasUidCorrection,
+    isCorrectingUid,
+    rowUidConflict,
+    rowUidMatched,
+    pdfUidDiffers,
+    orgMismatch,
+    postMatch,
+    isPostMismatch,
+    storedLinks,
+    existingSameDoc,
+    isDuplicateDoc,
+    hasHigherDoc,
+    currStatus,
+    stageWarning,
+    studyingJump,
+    timestampInvalid,
+    paymentExpired,
+  };
+}
+
+function renderDocValidation() {
+  const storedBox = $('docStoredBox');
+  const box = $('docValidationBox');
+  const list = $('docValidationList');
+  const actionRow = $('docActionRow');
+  const overrideWrap = $('docOverrideWrap');
+  const overrideCheck = $('docOverrideCheck');
+  const overrideLabel = $('docOverrideLabel');
+  const saveBtn = $('saveDocBtn');
+  const v = evaluateDocValidation();
+
+  storedBox.textContent = '';
+  if (v.item && v.storedLinks.length) {
+    const title = document.createElement('span');
+    title.textContent = 'Stored: ';
+    title.style.fontWeight = '700';
+    storedBox.appendChild(title);
+    v.storedLinks.forEach((lk) => {
+      const a = document.createElement('button');
+      a.type = 'button';
+      a.className = 'doc-stored-tag' + (v.existingSameDoc && v.existingSameDoc.url === lk.url ? ' dup' : '');
+      a.textContent = lk.label + (v.existingSameDoc && v.existingSameDoc.url === lk.url ? ' (same)' : '');
+      a.addEventListener('click', () => chrome.tabs.create({ url: lk.url }));
+      storedBox.appendChild(a);
+    });
+    storedBox.classList.remove('hidden');
+  } else {
+    storedBox.classList.add('hidden');
+  }
+
+  list.textContent = '';
+  actionRow.textContent = '';
+  actionRow.classList.add('hidden');
+  overrideWrap.classList.add('hidden');
+
+  if (!v.item && !v.timestampInvalid) {
+    box.classList.add('hidden');
+    overrideCheck.checked = false;
+    saveBtn.disabled = false;
+    saveBtn.textContent = 'Save to Drive & Update Job';
+    return v;
+  }
+
+  const lines = [];
+  if (v.isPostMismatch) {
+    lines.push('Wrong PDF for this job — PDF "' + v.postMatch.bestPdfLabel + '" vs Ledger "' + (v.item.row[2] || '') + '".');
+  } else if (v.postMatch.level === 'match') {
+    lines.push('Post name matches Ledger: ' + (v.item.row[2] || ''));
+  } else if (v.postMatch.level === 'partial') {
+    lines.push('Partial post match: PDF "' + v.postMatch.bestPdfLabel + '" vs Ledger "' + (v.item.row[2] || '') + '".');
+  }
+
+  if (v.isDuplicateDoc) {
+    lines.push(v.existingSameDoc.label + ' is already saved for this job. Choose whether to keep the existing PDF or replace it.');
+  }
+  if (v.dupItem) {
+    lines.push('User ID ' + v.userId + ' is already saved on row ' + v.dupItem.rowNumber + ' (' + (v.dupItem.row[2] || 'Untitled') + '). Two jobs cannot share one User ID.');
+  }
+  if (v.hasUidCorrection) {
+    lines.push('Same post — Ledger has User ID ' + v.existingRowUid + ', but PDF shows ' + v.extractedUid + '. Update from PDF if entered wrong earlier.');
+  } else if (v.rowUidConflict) {
+    lines.push('Selected row already has User ID ' + v.existingRowUid + ' (will be replaced by ' + v.userId + ').');
+  } else if (v.rowUidMatched) {
+    lines.push('User ID ' + v.userId + ' matches this Ledger row.');
+  } else if (v.userId && !v.dupItem) {
+    lines.push('User ID ' + v.userId + ' is unique across your Ledger.');
+  }
+  if (v.pdfUidDiffers) {
+    lines.push('Entered User ID ' + v.userId + ' differs from PDF ' + v.extractedUid + '.');
+  }
+  if (v.orgMismatch) {
+    lines.push('Organization differs — PDF "' + extractedDocInfo.organization + '" vs Ledger "' + (v.item.row[1] || '') + '".');
+  }
+  if (v.stageWarning) {
+    lines.push(v.hasHigherDoc ? 'Paid Copy or Admit Card is already saved — an Unpaid copy is usually unnecessary.' : 'This row is already "' + v.currStatus + '".');
+  }
+  if (v.studyingJump) {
+    lines.push('Job is still "Studying" and will jump directly to "' + $('docNextStatus').value + '".');
+  }
+  if (v.paymentExpired) {
+    lines.push('72-hour payment window may already be overdue based on timestamp.');
+  }
+  if (v.timestampInvalid) {
+    lines.push('Invalid timestamp format (use ISO e.g. 2026-12-23T15:09:48+06:00).');
+  }
+
+  lines.forEach((text) => {
+    const li = document.createElement('li');
+    li.textContent = text;
+    list.appendChild(li);
+  });
+
+  if (v.isPostMismatch && v.suggestedIdx >= 0) {
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'doc-mini-btn primary';
+    sw.textContent = 'Switch to "' + (loadedJobs[v.suggestedIdx].row[2] || 'Matching job') + '"';
+    sw.addEventListener('click', () => {
+      $('docJobSelect').value = String(v.suggestedIdx);
+      docDuplicateAction = 'undecided';
+      overrideCheck.checked = false;
+      const stage = suggestDocStage(selectedDocType, loadedJobs[v.suggestedIdx].row);
+      $('docNextStatus').value = stage.status;
+      $('docNextPayment').value = stage.payment;
+      if (extractedDocInfo?.userId) { $('docUserId').value = extractedDocInfo.userId; docUserIdChoice = 'pdf'; }
+      updateDocPathPreview();
+      renderDocValidation();
+    });
+    actionRow.appendChild(sw);
+    actionRow.classList.remove('hidden');
+  }
+
+  if (v.dupItem && v.dupIdx >= 0 && String(v.dupItem.row?.[13] || '') !== 'Expired') {
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'doc-mini-btn primary';
+    sw.textContent = 'Switch to "' + (v.dupItem.row[2] || 'That row') + '"';
+    sw.addEventListener('click', () => {
+      $('docJobSelect').value = String(v.dupIdx);
+      docDuplicateAction = 'undecided';
+      overrideCheck.checked = false;
+      updateDocPathPreview();
+      renderDocValidation();
+    });
+    actionRow.appendChild(sw);
+    actionRow.classList.remove('hidden');
+  }
+
+  if (v.isDuplicateDoc) {
+    const keepBtn = document.createElement('button');
+    keepBtn.type = 'button';
+    keepBtn.className = 'doc-mini-btn';
+    keepBtn.textContent = 'Keep existing (cancel)';
+    keepBtn.addEventListener('click', resetDocUploader);
+
+    const repBtn = document.createElement('button');
+    repBtn.type = 'button';
+    repBtn.className = 'doc-mini-btn' + (docDuplicateAction === 'replace' ? ' warn-active' : '');
+    repBtn.textContent = docDuplicateAction === 'replace' ? 'Will replace old PDF' : 'Replace with new PDF';
+    repBtn.addEventListener('click', () => {
+      docDuplicateAction = 'replace';
+      renderDocValidation();
+    });
+    actionRow.appendChild(keepBtn);
+    actionRow.appendChild(repBtn);
+    actionRow.classList.remove('hidden');
+  }
+
+  if (v.hasUidCorrection) {
+    const pdfBtn = document.createElement('button');
+    pdfBtn.type = 'button';
+    pdfBtn.className = 'doc-mini-btn' + (docUserIdChoice === 'pdf' ? ' sky-active' : '');
+    pdfBtn.textContent = 'Use PDF ID (' + v.extractedUid + ')';
+    pdfBtn.addEventListener('click', () => {
+      docUserIdChoice = 'pdf';
+      $('docUserId').value = v.extractedUid;
+      updateDocPathPreview();
+      renderDocValidation();
+    });
+
+    const oldBtn = document.createElement('button');
+    oldBtn.type = 'button';
+    oldBtn.className = 'doc-mini-btn';
+    oldBtn.textContent = 'Keep Ledger ID (' + v.existingRowUid + ')';
+    oldBtn.addEventListener('click', () => {
+      docUserIdChoice = 'ledger';
+      $('docUserId').value = v.existingRowUid;
+      updateDocPathPreview();
+      renderDocValidation();
+    });
+    actionRow.appendChild(pdfBtn);
+    actionRow.appendChild(oldBtn);
+    actionRow.classList.remove('hidden');
+  }
+
+  if (!lines.length) {
+    box.classList.add('hidden');
+  } else {
+    box.classList.remove('hidden', 'ok', 'info', 'warn', 'err');
+    if (v.isPostMismatch || v.dupItem || v.rowUidConflict || v.timestampInvalid) box.classList.add('err');
+    else if (v.isDuplicateDoc || v.stageWarning || v.orgMismatch || v.paymentExpired || v.postMatch.level === 'partial' || v.pdfUidDiffers) box.classList.add('warn');
+    else if (v.hasUidCorrection || v.studyingJump) box.classList.add('info');
+    else box.classList.add('ok');
+  }
+
+  const showMismatchOverride = v.isPostMismatch && v.suggestedIdx < 0;
+  if (showMismatchOverride) {
+    overrideLabel.textContent = 'I confirm this PDF belongs to "' + (v.item.row[2] || 'this job') + '" (different title/language).';
+    overrideWrap.classList.remove('hidden');
+  } else if (v.rowUidConflict) {
+    overrideLabel.textContent = 'I verified this User ID change and want to update the Ledger row.';
+    overrideWrap.classList.remove('hidden');
+  } else {
+    overrideCheck.checked = false;
+  }
+
+  const blockedWrong = v.isPostMismatch && (v.suggestedIdx >= 0 || !overrideCheck.checked);
+  const blockedDup = v.isDuplicateDoc && docDuplicateAction !== 'replace';
+  const blockedUid = Boolean(v.dupItem);
+  const blockedConflict = v.rowUidConflict && !overrideCheck.checked;
+
+  saveBtn.disabled = v.timestampInvalid || blockedWrong || blockedDup || blockedUid || blockedConflict;
+  if (v.isDuplicateDoc && docDuplicateAction === 'replace') saveBtn.textContent = 'Replace PDF & Update Job';
+  else if (v.isCorrectingUid) saveBtn.textContent = 'Save & Correct User ID';
+  else saveBtn.textContent = 'Save to Drive & Update Job';
+  return v;
 }
 
 function suggestDocStage(docType, row) {
@@ -2698,7 +3127,15 @@ function resetDocUploader() {
   $('docDropzone').classList.remove('has-file');
   $('docDropTitle').textContent = 'Choose Applicant Copy or Admit Card';
   $('docDropSub').textContent = 'Auto-reads User ID, apply time & stage · Max 14 MB';
+  docDuplicateAction = 'undecided';
+  docUserIdChoice = 'pdf';
   $('docReviewBox').classList.add('hidden');
+  $('docStoredBox').classList.add('hidden');
+  $('docValidationBox').classList.add('hidden');
+  $('docOverrideWrap').classList.add('hidden');
+  $('docOverrideCheck').checked = false;
+  $('saveDocBtn').disabled = false;
+  $('saveDocBtn').textContent = 'Save to Drive & Update Job';
   $('clearDocBtn').classList.add('hidden');
   $('openDocDriveBtn').classList.add('hidden');
   showFeedback('docFeedback', 'docMsg', '');
@@ -3538,16 +3975,35 @@ async function init() {
   $('docJobSelect').addEventListener('change', () => {
     const idxVal = $('docJobSelect').value;
     const item = idxVal !== '' ? loadedJobs[Number(idxVal)] : null;
+    docDuplicateAction = 'undecided';
+    $('docOverrideCheck').checked = false;
     if (item) {
       const stage = suggestDocStage(selectedDocType, item.row);
       $('docNextStatus').value = stage.status;
       $('docNextPayment').value = stage.payment;
-      if (!$('docUserId').value.trim() && item.row[16]) $('docUserId').value = item.row[16];
+      if (extractedDocInfo?.userId) {
+        $('docUserId').value = extractedDocInfo.userId;
+        docUserIdChoice = 'pdf';
+      } else if (item.row[16]) {
+        $('docUserId').value = item.row[16];
+        docUserIdChoice = 'ledger';
+      }
     }
     updateDocPathPreview();
+    renderDocValidation();
   });
 
-  $('docUserId').addEventListener('input', updateDocPathPreview);
+  $('docUserId').addEventListener('input', () => {
+    $('docOverrideCheck').checked = false;
+    const u = $('docUserId').value.trim().toUpperCase();
+    if (u && u === String(extractedDocInfo?.userId || '').trim().toUpperCase()) docUserIdChoice = 'pdf';
+    else docUserIdChoice = 'ledger';
+    updateDocPathPreview();
+    renderDocValidation();
+  });
+
+  $('docAppliedAt').addEventListener('input', renderDocValidation);
+  $('docOverrideCheck').addEventListener('change', renderDocValidation);
 
   $('docFileInput').addEventListener('change', async (e) => {
     const file = e.target.files?.[0] || null;
@@ -3605,17 +4061,34 @@ async function init() {
       $('docNextPayment').value = stage.payment;
 
       $('docDropSub').textContent = (file.size / 1024 / 1024).toFixed(2) + ' MB · Ready to upload to Drive';
+      docDuplicateAction = 'undecided';
+      docUserIdChoice = ext.userId ? 'pdf' : 'ledger';
+      $('docOverrideCheck').checked = false;
       $('docReviewBox').classList.remove('hidden');
       updateDocPathPreview();
-      showFeedback('docFeedback', 'docMsg', 'Details detected! Confirm the matched job and click Save to Drive & Update Job.');
+      const valRes = renderDocValidation();
+      if (valRes.isPostMismatch) {
+        showFeedback('docFeedback', 'docMsg', 'Wrong PDF detected for this job. Switch to the matching job or pick another PDF.', 'error');
+      } else if (valRes.isDuplicateDoc) {
+        showFeedback('docFeedback', 'docMsg', 'A copy of this document is already stored. Choose Keep existing or Replace.', 'warning');
+      } else if (valRes.hasUidCorrection) {
+        showFeedback('docFeedback', 'docMsg', 'Same job post — User ID mismatch detected. Review correction option above.');
+      } else if (valRes.dupItem || valRes.rowUidConflict) {
+        showFeedback('docFeedback', 'docMsg', 'Review the conflict in the Ledger validation box above before saving.', 'warning');
+      } else {
+        showFeedback('docFeedback', 'docMsg', 'Details validated! Confirm the matched job and click Save to Drive & Update Job.');
+      }
     } catch (err) {
       selectedDocType = 'applicant_unpaid';
       renderDocTypeBadge(selectedDocType);
       $('docMatchHint').textContent = 'Manual pick';
       $('docAppliedAt').value = new Date().toISOString();
+      docDuplicateAction = 'undecided';
+      $('docOverrideCheck').checked = false;
       $('docDropSub').textContent = (file.size / 1024 / 1024).toFixed(2) + ' MB · Ready (manual match)';
       $('docReviewBox').classList.remove('hidden');
       updateDocPathPreview();
+      renderDocValidation();
       showFeedback('docFeedback', 'docMsg', (err?.message || 'Could not auto-read PDF.') + ' You can still pick the job and upload to Drive.', 'warning');
     }
   });
@@ -3628,6 +4101,27 @@ async function init() {
     const idxVal = $('docJobSelect').value;
     if (idxVal === '' || !loadedJobs[Number(idxVal)]) {
       showFeedback('docFeedback', 'docMsg', 'Please select which job application this document belongs to.', 'error');
+      return;
+    }
+    const valRes = renderDocValidation();
+    if (valRes.isPostMismatch && (valRes.suggestedIdx >= 0 || !$('docOverrideCheck').checked)) {
+      showFeedback('docFeedback', 'docMsg', 'Wrong PDF for this job post. Switch to the right job or choose another PDF.', 'error');
+      return;
+    }
+    if (valRes.isDuplicateDoc && docDuplicateAction !== 'replace') {
+      showFeedback('docFeedback', 'docMsg', 'This document type is already saved. Choose Keep existing or Replace with new PDF.', 'error');
+      return;
+    }
+    if (valRes.dupItem) {
+      showFeedback('docFeedback', 'docMsg', 'User ID ' + valRes.userId + ' is already saved on another Ledger row.', 'error');
+      return;
+    }
+    if (valRes.timestampInvalid) {
+      showFeedback('docFeedback', 'docMsg', 'Invalid application timestamp format. Please fix it before saving.', 'error');
+      return;
+    }
+    if (valRes.rowUidConflict && !$('docOverrideCheck').checked) {
+      showFeedback('docFeedback', 'docMsg', 'Please confirm the User ID change before saving.', 'error');
       return;
     }
     const item = loadedJobs[Number(idxVal)];
@@ -3643,11 +4137,19 @@ async function init() {
         : selectedDocType === 'applicant_unpaid'
           ? 'Applicant Copy (Unpaid)'
           : 'Application Document';
+    const replacingUrl = valRes.isDuplicateDoc && docDuplicateAction === 'replace' && valRes.existingSameDoc ? valRes.existingSameDoc.url : '';
 
     $('saveDocBtn').disabled = true;
-    showFeedback('docFeedback', 'docMsg', 'Uploading to Google Drive folder & updating your Sheet...');
+    showFeedback('docFeedback', 'docMsg', replacingUrl ? 'Replacing PDF in Google Drive & updating Sheet...' : 'Uploading to Google Drive folder & updating your Sheet...');
     try {
       const uploaded = await uploadDocToDrive(item.row[2] || 'Job Application', selectedDocFile, desiredName);
+      let trashedOld = false;
+      if (replacingUrl) {
+        const oldId = extractDriveFileId(replacingUrl);
+        if (oldId && oldId !== uploaded.fileId) {
+          trashedOld = await trashDriveFile(oldId);
+        }
+      }
       const noteUpdates = [
         { prefix: 'Drive Folder', value: uploaded.folderUrl },
         { prefix: noteLabel, value: uploaded.fileUrl },
@@ -3660,6 +4162,9 @@ async function init() {
       }
       if (extractedDocInfo?.examDateHint && selectedDocType === 'admit_card') {
         noteUpdates.push({ prefix: 'Exam Info', value: extractedDocInfo.examDateHint });
+      }
+      if (valRes.isCorrectingUid && userId) {
+        noteUpdates.push({ prefix: 'User ID Corrected', value: valRes.existingRowUid + ' -> ' + userId.toUpperCase() });
       }
 
       const nowIso = new Date().toISOString();
@@ -3680,14 +4185,16 @@ async function init() {
         { method: 'PUT', body: JSON.stringify({ values: [updatedRow] }) }
       );
       lastSavedDocDriveUrl = uploaded.fileUrl;
+      docDuplicateAction = 'undecided';
       await loadJobs();
       chrome.runtime.sendMessage({ type: 'JOBVAULT_CHECK_ALERTS', force: false });
       $('openDocDriveBtn').classList.remove('hidden');
-      showFeedback(
-        'docFeedback',
-        'docMsg',
-        'Saved "' + uploaded.fileName + '" to "' + ROOT_DRIVE_FOLDER + ' / ' + uploaded.folderName + '" and upgraded stage to ' + nextStatus + '!'
-      );
+      const okMsg = trashedOld
+        ? 'Replaced old ' + noteLabel + ' (moved to Drive Trash) with "' + uploaded.fileName + '" and updated status to ' + nextStatus + '!'
+        : valRes.isCorrectingUid
+          ? 'Saved "' + uploaded.fileName + '" and corrected User ID (' + valRes.existingRowUid + ' → ' + userId.toUpperCase() + ')!'
+          : 'Saved "' + uploaded.fileName + '" to "' + ROOT_DRIVE_FOLDER + ' / ' + uploaded.folderName + '" and upgraded stage to ' + nextStatus + '!';
+      showFeedback('docFeedback', 'docMsg', okMsg);
     } catch (err) {
       showFeedback('docFeedback', 'docMsg', err?.message || 'Drive upload failed.', 'error');
     } finally {
@@ -3823,7 +4330,7 @@ document.addEventListener('DOMContentLoaded', init);
 
 function buildReadme(options: ExtensionBuildOptions): string {
   const dedicated = (options.chromeExtensionClientId || '').trim();
-  return `# JobVault Chrome Extension (v1.8.0)
+  return `# JobVault Chrome Extension (v1.8.2)
 
 Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, 2-stage background circular PDF extraction matching the web app, quick Applicant Copy / Admit Card upload into Google Drive (\`JobVault Documents/{Job Title}/\`) with automatic stage upgrade & 72h timer start/stop, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
 

@@ -212,6 +212,7 @@ export function ExtractCircularView({
   const [showPreview, setShowPreview] = useState(true);
   const [expandedPreview, setExpandedPreview] = useState(false);
   const [imageZoomed, setImageZoomed] = useState(false);
+  const [pdfViewerMode, setPdfViewerMode] = useState<'canvas' | 'native'>('canvas');
 
   const previewUrlRef = useRef<string | null>(null);
   const autoLoadedUrlRef = useRef<string>('');
@@ -1641,7 +1642,43 @@ export function ExtractCircularView({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {previewUrl && (
+                  {!isImagePreview && previewUrl && (
+                    <div
+                      role="group"
+                      aria-label="PDF viewer mode"
+                      className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPdfViewerMode('canvas');
+                          setImageZoomed(false);
+                        }}
+                        className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                          pdfViewerMode === 'canvas'
+                            ? 'bg-white text-teal-800 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Canvas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPdfViewerMode('native');
+                          setImageZoomed(false);
+                        }}
+                        className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                          pdfViewerMode === 'native'
+                            ? 'bg-white text-teal-800 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Browser
+                      </button>
+                    </div>
+                  )}
+                  {previewUrl && (isImagePreview || pdfViewerMode === 'canvas') && (
                     <button
                       type="button"
                       onClick={() => setImageZoomed((z) => !z)}
@@ -1730,6 +1767,12 @@ export function ExtractCircularView({
                       }`}
                     />
                   </div>
+                ) : previewUrl && pdfViewerMode === 'native' ? (
+                  <iframe
+                    src={previewUrl}
+                    title={previewTitle || 'Circular PDF preview'}
+                    className="h-full w-full border-0 bg-white"
+                  />
                 ) : previewUrl || previewBytes ? (
                   <PdfCanvasViewer
                     data={previewBytes}
@@ -1738,6 +1781,7 @@ export function ExtractCircularView({
                     externalUrl={safeExternalPdfUrl}
                     onPageCount={setPreviewPageCount}
                     onRetry={mode === 'url' && safeExternalPdfUrl ? () => void loadUrlPreview(pdfUrl) : undefined}
+                    onSwitchToNative={previewUrl ? () => setPdfViewerMode('native') : undefined}
                   />
                 ) : null}
               </div>
