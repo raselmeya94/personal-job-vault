@@ -78,10 +78,14 @@ export function HomeSummaryView({
   const summary = useMemo(() => {
     const total = jobs.length;
     const studying = jobs.filter((j) => getEffectiveStatus(j) === 'Studying').length;
+    const needsSetup = jobs.filter(
+      (j) => getEffectiveStatus(j) === 'Past Deadline - Needs Setup'
+    ).length;
     const unpaid = jobs.filter((j) => {
       const eff = getEffectiveStatus(j);
       return (
         eff !== 'Expired' &&
+        eff !== 'Past Deadline - Needs Setup' &&
         j.paymentStatus !== 'Paid' &&
         (eff === 'Applied - Payment Pending' || j.paymentStatus === 'Pending')
       );
@@ -96,7 +100,7 @@ export function HomeSummaryView({
     }).length;
     const closingSoon = jobs.filter((j) => {
       const eff = getEffectiveStatus(j);
-      if (eff === 'Exam Done' || eff === 'Expired') return false;
+      if (eff === 'Exam Done' || eff === 'Expired' || eff === 'Past Deadline - Needs Setup') return false;
       const d = getDeadlineInfo(j.endDate);
       return d && !d.expired && d.daysLeft <= 7;
     }).length;
@@ -117,6 +121,7 @@ export function HomeSummaryView({
     return {
       total,
       studying,
+      needsSetup,
       unpaid,
       paidOrAdmit,
       completed,
@@ -151,6 +156,7 @@ export function HomeSummaryView({
     filterKey: LedgerFilterKey;
   }> = [
     { label: 'Studying', count: summary.studying, barClass: 'bg-slate-500', filterKey: 'studying' },
+    { label: 'Needs setup (past deadline)', count: summary.needsSetup, barClass: 'bg-rose-600', filterKey: 'needs_setup' },
     { label: 'Payment pending', count: summary.unpaid, barClass: 'bg-amber-600', filterKey: 'pending' },
     { label: 'Paid & admit ready', count: summary.paidOrAdmit, barClass: 'bg-teal-700', filterKey: 'ready' },
     { label: 'Expired / done', count: summary.completed, barClass: 'bg-slate-300', filterKey: 'done' },
@@ -454,11 +460,13 @@ export function HomeSummaryView({
               const targetFilter: LedgerFilterKey =
                 eff === 'Studying'
                   ? 'studying'
-                  : eff === 'Applied - Payment Pending'
-                    ? 'pending'
-                    : eff === 'Paid & Confirmed' || eff === 'Admit Card Ready'
-                      ? 'ready'
-                      : 'done';
+                  : eff === 'Past Deadline - Needs Setup'
+                    ? 'needs_setup'
+                    : eff === 'Applied - Payment Pending'
+                      ? 'pending'
+                      : eff === 'Paid & Confirmed' || eff === 'Admit Card Ready'
+                        ? 'ready'
+                        : 'done';
               return (
                 <li key={`${job.id}-${job.rowNumber}`}>
                   <button
@@ -484,14 +492,16 @@ export function HomeSummaryView({
                         className={`inline-flex items-center gap-1.5 font-medium ${
                           payWin?.critical || eff === 'Expired'
                             ? 'text-red-700'
-                            : eff === 'Paid & Confirmed' ||
-                                eff === 'Admit Card Ready'
-                              ? 'text-green-700'
-                              : eff === 'Applied - Payment Pending'
-                                ? 'text-amber-700'
-                                : studyingStyle
-                                  ? studyingStyle.textClass
-                                  : 'text-slate-600'
+                            : eff === 'Past Deadline - Needs Setup'
+                              ? 'text-rose-700'
+                              : eff === 'Paid & Confirmed' ||
+                                  eff === 'Admit Card Ready'
+                                ? 'text-green-700'
+                                : eff === 'Applied - Payment Pending'
+                                  ? 'text-amber-700'
+                                  : studyingStyle
+                                    ? studyingStyle.textClass
+                                    : 'text-slate-600'
                         }`}
                       >
                         {studyingStyle && (

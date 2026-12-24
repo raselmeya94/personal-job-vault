@@ -29,6 +29,7 @@ import {
 } from '../types';
 import {
   analyzeStageRollback,
+  assessCircularDeadline,
   collectUrgentAlerts,
   formatScheduleDisplay,
   formatTime12h,
@@ -45,7 +46,7 @@ import {
 import { parseDriveLinksFromNotes } from '../lib/googleDrive';
 import { notify } from '../lib/notify';
 
-export type LedgerFilterKey = 'all' | 'studying' | 'pending' | 'ready' | 'done';
+export type LedgerFilterKey = 'all' | 'studying' | 'needs_setup' | 'pending' | 'ready' | 'done';
 
 interface ApplicationsLedgerProps {
   jobs: JobRecord[];
@@ -75,6 +76,8 @@ function statusTextColor(status: ApplicationStatus): string {
       return 'text-green-700';
     case 'Applied - Payment Pending':
       return 'text-amber-700';
+    case 'Past Deadline - Needs Setup':
+      return 'text-rose-700';
     case 'Expired':
       return 'text-red-700';
     default:
@@ -110,18 +113,23 @@ export function ApplicationsLedger({
 
   const stats = useMemo(() => {
     const total = jobs.length;
+    const needsSetup = jobs.filter((j) => getEffectiveStatus(j) === 'Past Deadline - Needs Setup').length;
     const paymentPending = jobs.filter((j) => {
       const eff = getEffectiveStatus(j);
-      return eff !== 'Expired' && (eff === 'Applied - Payment Pending' || j.paymentStatus === 'Pending');
+      return (
+        eff !== 'Expired' &&
+        eff !== 'Past Deadline - Needs Setup' &&
+        (eff === 'Applied - Payment Pending' || j.paymentStatus === 'Pending')
+      );
     }).length;
     const keysStored = jobs.filter((j) => j.userId.trim() || j.password.trim()).length;
     const dueSoon = jobs.filter((j) => {
       const eff = getEffectiveStatus(j);
-      if (eff === 'Exam Done' || eff === 'Expired') return false;
+      if (eff === 'Exam Done' || eff === 'Expired' || eff === 'Past Deadline - Needs Setup') return false;
       const d = getDeadlineInfo(j.endDate);
       return d && !d.expired && d.urgent;
     }).length;
-    return { total, paymentPending, keysStored, dueSoon };
+    return { total, needsSetup, paymentPending, keysStored, dueSoon };
   }, [jobs]);
 
   const filtered = useMemo(() => {
@@ -129,9 +137,11 @@ export function ApplicationsLedger({
     return jobs.filter((job) => {
       const effectiveStatus = getEffectiveStatus(job);
       if (filter === 'studying' && effectiveStatus !== 'Studying') return false;
+      if (filter === 'needs_setup' && effectiveStatus !== 'Past Deadline - Needs Setup') return false;
       if (
         filter === 'pending' &&
         (effectiveStatus === 'Expired' ||
+          effectiveStatus === 'Past Deadline - Needs Setup' ||
           (effectiveStatus !== 'Applied - Payment Pending' &&
             job.paymentStatus !== 'Pending'))
       ) {
@@ -228,6 +238,11 @@ export function ApplicationsLedger({
     [editingJob, editingOriginal, editingOriginalLocked]
   );
 
+  const editingDeadline = useMemo(
+    () => (editingJob ? assessCircularDeadline(editingJob.endDate) : null),
+    [editingJob?.endDate]
+  );
+
   const editCheck = useMemo(
     () =>
       editingJob && !editingOriginalLocked
@@ -241,7 +256,11 @@ export function ApplicationsLedger({
     setEditingJob((prev) => {
       if (!prev) return null;
       let nextPayment: PaymentStatus = prev.paymentStatus;
-      if (nextStatus === 'Studying' || nextStatus === 'Expired') {
+      if (
+        nextStatus === 'Studying' ||
+        nextStatus === 'Past Deadline - Needs Setup' ||
+        nextStatus === 'Expired'
+      ) {
         nextPayment = 'Unpaid';
       } else if (nextStatus === 'Applied - Payment Pending' && prev.paymentStatus === 'Unpaid') {
         nextPayment = 'Pending';
@@ -276,12 +295,36 @@ export function ApplicationsLedger({
       return;
     }
 
+    const hasRealPwd = Boolean(normalizePasswordValue(editingJob.password));
+    const autoPromotePaid =
+      !locked && editingJob.status === 'Past Deadline - Needs Setup' && hasRealPwd;
+    const finalStatus: ApplicationStatus =
+      locked && editingOriginal
+        ? editingOriginal.status
+        : autoPromotePaid
+          ? 'Paid & Confirmed'
+          : editingJob.status;
+    const finalPayment: PaymentStatus =
+      locked && editingOriginal
+        ? editingOriginal.paymentStatus
+        : autoPromotePaid
+          ? 'Paid'
+          : editingJob.paymentStatus;
+
     const nowIso = new Date().toISOString();
     const shouldStampApplied =
       !locked &&
-      (editingJob.status === 'Applied - Payment Pending' ||
-        editingJob.status === 'Paid & Confirmed') &&
+      (finalStatus === 'Applied - Payment Pending' ||
+        finalStatus === 'Paid & Confirmed') &&
       !editingJob.appliedAt.trim();
+
+    if (autoPromotePaid) {
+      notify(
+        'success',
+        'Marked Paid & Confirmed',
+        'Password saved — this application moved out of Needs Setup to Paid & Confirmed.'
+      );
+    }
 
     onRequestUpdate({
       ...editingJob,
@@ -299,8 +342,8 @@ export function ApplicationsLedger({
       qualifications: editingJob.qualifications.trim(),
       notes: editingJob.notes.trim(),
       // Keep status/payment/credentials untouched when editing details of a locked expired row
-      status: locked && editingOriginal ? editingOriginal.status : editingJob.status,
-      paymentStatus: locked && editingOriginal ? editingOriginal.paymentStatus : editingJob.paymentStatus,
+      status: finalStatus,
+      paymentStatus: finalPayment,
       paymentRef: locked && editingOriginal ? editingOriginal.paymentRef : editingJob.paymentRef.trim(),
       userId: locked && editingOriginal ? editingOriginal.userId : editingJob.userId.trim(),
       password: locked && editingOriginal ? editingOriginal.password : editingJob.password.trim(),
@@ -442,6 +485,7 @@ export function ApplicationsLedger({
             [
               ['all', 'All'],
               ['studying', 'Studying'],
+              ['needs_setup', 'Needs Setup'],
               ['pending', 'Payment Pending'],
               ['ready', 'Paid & Admit'],
               ['done', 'Expired / Done'],
@@ -451,17 +495,31 @@ export function ApplicationsLedger({
               key={key}
               type="button"
               onClick={() => setFilter(key)}
-              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 filter === key
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {label}
+              <span>{label}</span>
+              {key === 'needs_setup' && stats.needsSetup > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 font-mono text-[10px] font-semibold text-white">
+                  {stats.needsSetup}
+                </span>
+              )}
             </button>
           ))}
         </div>
       </div>
+
+      {filter === 'needs_setup' && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs leading-relaxed text-rose-900">
+          <strong className="font-semibold">Past deadline (72h+ payment window over) — Needs Setup:</strong>{' '}
+          These jobs are kept outside Studying and the 72h unpaid alert queue while you finish recording your{' '}
+          <strong>Unpaid Applicant Copy</strong>, <strong>User ID</strong>, and <strong>Password</strong>. Entering a real{' '}
+          <strong>Password / Key</strong> automatically marks the job as <strong>Paid &amp; Confirmed</strong>.
+        </div>
+      )}
 
       {error && (
         <div
@@ -659,6 +717,25 @@ export function ApplicationsLedger({
                             <Lock className="h-3 w-3" />
                             Deadline passed · Locked
                           </p>
+                        ) : effectiveStatus === 'Past Deadline - Needs Setup' ? (
+                          (() => {
+                            const hasUnpaidCopy = driveLinks.some((l) =>
+                              /unpaid|applicant copy/i.test(l.label)
+                            );
+                            const hasUid = Boolean(job.userId.trim());
+                            const hasPass = Boolean(normalizePasswordValue(job.password));
+                            const missing: string[] = [];
+                            if (!hasUnpaidCopy) missing.push('Copy');
+                            if (!hasUid) missing.push('ID');
+                            if (!hasPass) missing.push('Pass');
+                            return (
+                              <p className="mt-0.5 text-[11px] text-rose-700">
+                                {missing.length > 0
+                                  ? `Missing: ${missing.join(' · ')}`
+                                  : 'Ready — set Pass to mark Paid'}
+                              </p>
+                            );
+                          })()
                         ) : isStudying ? (
                           <p className="mt-0.5 text-[11px] text-slate-500">
                             Not applied yet
@@ -913,11 +990,23 @@ export function ApplicationsLedger({
                           onChange={(e) => handleStatusChange(e.target.value as ApplicationStatus)}
                           className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                         >
-                          {APPLICATION_STATUSES.map((s) => (
-                            <option key={s} value={s}>
-                              {s}
-                            </option>
-                          ))}
+                          {APPLICATION_STATUSES.map((s) => {
+                            const keptCurrent = editingOriginal?.status === s;
+                            const disabled =
+                              !keptCurrent &&
+                              Boolean(
+                                editingDeadline &&
+                                  ((s === 'Studying' && editingDeadline.expired) ||
+                                    (s === 'Applied - Payment Pending' && editingDeadline.over72h))
+                              );
+                            return (
+                              <option key={s} value={s} disabled={disabled}>
+                                {s}
+                                {s === 'Studying' && disabled ? ' (deadline over)' : ''}
+                                {s === 'Applied - Payment Pending' && disabled ? ' (72h over)' : ''}
+                              </option>
+                            );
+                          })}
                         </select>
                       </label>
 
@@ -980,27 +1069,36 @@ export function ApplicationsLedger({
                         </div>
                       ) : (
                         <>
-                          <label className="block sm:col-span-2">
-                            <span className="mb-1 block text-xs font-medium text-slate-700">
-                              Payment Status
-                            </span>
-                            <select
-                              value={editingJob.paymentStatus}
-                              onChange={(e) =>
-                                setEditingJob({
-                                  ...editingJob,
-                                  paymentStatus: e.target.value as PaymentStatus,
-                                })
-                              }
-                              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                            >
-                              {PAYMENT_STATUSES.map((s) => (
-                                <option key={s} value={s}>
-                                  {s}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
+                          {editingJob.status === 'Past Deadline - Needs Setup' ? (
+                            <div className="sm:col-span-2 rounded-md border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs leading-relaxed text-rose-900">
+                              <strong className="font-semibold">Past deadline tracking setup:</strong>{' '}
+                              Save your <strong>User ID</strong>, upload the <strong>Unpaid Applicant Copy</strong>, and enter your{' '}
+                              <strong>Password / Key</strong> when you have it. Setting a real password automatically promotes this job to{' '}
+                              <strong>Paid &amp; Confirmed</strong> (Paid).
+                            </div>
+                          ) : (
+                            <label className="block sm:col-span-2">
+                              <span className="mb-1 block text-xs font-medium text-slate-700">
+                                Payment Status
+                              </span>
+                              <select
+                                value={editingJob.paymentStatus}
+                                onChange={(e) =>
+                                  setEditingJob({
+                                    ...editingJob,
+                                    paymentStatus: e.target.value as PaymentStatus,
+                                  })
+                                }
+                                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                              >
+                                {PAYMENT_STATUSES.map((s) => (
+                                  <option key={s} value={s}>
+                                    {s}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
 
                           <label className="block sm:col-span-2">
                             <span className="mb-1 block text-xs font-medium text-slate-700">
@@ -1048,20 +1146,24 @@ export function ApplicationsLedger({
                           </label>
 
                           {(() => {
+                            const isNeedsSetup = editingJob.status === 'Past Deadline - Needs Setup';
                             const paidStage = isPaidOrBeyondStage(
                               editingJob.status,
                               editingJob.paymentStatus
                             );
                             const normalizedPwd = normalizePasswordValue(editingJob.password);
                             const missingPwd = paidStage && !normalizedPwd;
-                            const earlyPwd = !paidStage && Boolean(normalizedPwd);
-                            const lockPwdInput = !paidStage && !editingJob.password.trim();
+                            const earlyPwd = !paidStage && !isNeedsSetup && Boolean(normalizedPwd);
+                            const lockPwdInput =
+                              !paidStage && !isNeedsSetup && !editingJob.password.trim();
                             return (
                               <label className="block">
                                 <span className="mb-1 block text-xs font-medium text-slate-700">
-                                  {paidStage
-                                    ? 'Password / Key * (required for Paid)'
-                                    : 'Password / Key (after payment only)'}
+                                  {isNeedsSetup
+                                    ? 'Password / Key (marks Paid if set)'
+                                    : paidStage
+                                      ? 'Password / Key * (required for Paid)'
+                                      : 'Password / Key (after payment only)'}
                                 </span>
                                 <input
                                   type="text"
@@ -1072,9 +1174,11 @@ export function ApplicationsLedger({
                                     setEditingJob({ ...editingJob, password: e.target.value })
                                   }
                                   placeholder={
-                                    paidStage
-                                      ? 'Enter post-payment password'
-                                      : 'Issued only after payment'
+                                    isNeedsSetup
+                                      ? 'Enter password to mark Paid'
+                                      : paidStage
+                                        ? 'Enter post-payment password'
+                                        : 'Issued only after payment'
                                   }
                                   className={`w-full rounded-md border px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 ${
                                     lockPwdInput
@@ -1084,7 +1188,17 @@ export function ApplicationsLedger({
                                         : 'border-slate-300 bg-white text-slate-900 focus:border-teal-700 focus:ring-teal-700/15'
                                   }`}
                                 />
-                                {!paidStage && !earlyPwd && (
+                                {isNeedsSetup && normalizedPwd && (
+                                  <span className="mt-1 block text-[11px] font-medium text-emerald-700">
+                                    Will save as Paid &amp; Confirmed.
+                                  </span>
+                                )}
+                                {isNeedsSetup && !normalizedPwd && (
+                                  <span className="mt-1 block text-[11px] text-slate-500">
+                                    Leave blank to stay in Needs Setup until you have the password.
+                                  </span>
+                                )}
+                                {!isNeedsSetup && !paidStage && !earlyPwd && (
                                   <span className="mt-1 block text-[11px] text-slate-500">
                                     Unlocks once status/payment is Paid.
                                   </span>
@@ -1267,8 +1381,13 @@ export function ApplicationsLedger({
                   </div>
 
                   <div className="block">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
-                      Application Deadline (Date &amp; Time · BST)
+                    <span className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                      <span>Application Deadline (Date &amp; Time · BST)</span>
+                      {editingDeadline?.expired && (
+                        <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white">
+                          {editingDeadline.over72h ? 'DATE & 72H OVER' : 'DEADLINE OVER'}
+                        </span>
+                      )}
                     </span>
                     <div className="relative flex items-center">
                       <input
@@ -1278,7 +1397,11 @@ export function ApplicationsLedger({
                           setEditingJob({ ...editingJob, endDate: e.target.value })
                         }
                         placeholder="YYYY-MM-DD HH:mm"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 pr-9 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                        className={`w-full rounded-md border px-3 py-2 pr-9 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
+                          editingDeadline?.expired
+                            ? 'border-red-500 bg-red-50/70 focus:border-red-600 focus:ring-red-600/15'
+                            : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
+                        }`}
                       />
                       <input
                         ref={endPickerRef}
@@ -1301,14 +1424,20 @@ export function ApplicationsLedger({
                         <Calendar className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                    {(() => {
-                      const p = parseScheduleDateTime(editingJob.endDate);
-                      return p && p.hasTime && p.time ? (
-                        <p className="mt-1 text-[11px] text-slate-500">
-                          {formatTime12h(p.time)} BST
-                        </p>
-                      ) : null;
-                    })()}
+                    {editingDeadline?.expired ? (
+                      <p className="mt-1 text-[11px] font-medium text-red-700">
+                        {editingDeadline.summary}
+                      </p>
+                    ) : (
+                      (() => {
+                        const p = parseScheduleDateTime(editingJob.endDate);
+                        return p && p.hasTime && p.time ? (
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            {formatTime12h(p.time)} BST
+                          </p>
+                        ) : null;
+                      })()
+                    )}
                   </div>
 
                   <label className="block">

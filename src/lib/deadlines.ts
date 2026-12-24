@@ -371,7 +371,8 @@ export function getPaymentWindowInfo(
     effectiveStatus === 'Paid & Confirmed' ||
     effectiveStatus === 'Admit Card Ready' ||
     effectiveStatus === 'Exam Done' ||
-    effectiveStatus === 'Expired'
+    effectiveStatus === 'Expired' ||
+    effectiveStatus === 'Past Deadline - Needs Setup'
   ) {
     return null;
   }
@@ -500,10 +501,106 @@ export function normalizePasswordValue(raw: string): string {
   return /^(n\/?a|none|-+)$/i.test(trimmed) ? '' : trimmed;
 }
 
+export type DeadlineWindowState = 'unknown' | 'active' | 'grace_72h' | 'over_72h';
+
+export interface CircularDeadlineAssessment {
+  state: DeadlineWindowState;
+  expired: boolean;
+  over72h: boolean;
+  hoursSinceClose: number;
+  elapsedLabel: string;
+  paymentCutoffLabel: string;
+  summary: string;
+}
+
+export function assessCircularDeadline(
+  endDate: string,
+  nowMs = Date.now()
+): CircularDeadlineAssessment {
+  const parsed = parseScheduleDateTime(endDate);
+  if (!parsed) {
+    return {
+      state: 'unknown',
+      expired: false,
+      over72h: false,
+      hoursSinceClose: 0,
+      elapsedLabel: '',
+      paymentCutoffLabel: '',
+      summary: '',
+    };
+  }
+  const diffMs = nowMs - parsed.ms;
+  if (diffMs <= 0) {
+    return {
+      state: 'active',
+      expired: false,
+      over72h: false,
+      hoursSinceClose: 0,
+      elapsedLabel: '',
+      paymentCutoffLabel: '',
+      summary: '',
+    };
+  }
+
+  const hoursSinceClose = diffMs / (1000 * 60 * 60);
+  const absMinutes = Math.max(1, Math.floor(diffMs / 60000));
+  const absHours = Math.floor(absMinutes / 60);
+  const absDays = Math.floor(absHours / 24);
+  const elapsedLabel =
+    absHours < 1
+      ? `${absMinutes}m ago`
+      : absHours < 24
+        ? `${absHours}h ago`
+        : absDays === 1
+          ? `1d ${absHours % 24}h ago`
+          : `${absDays}d ago`;
+
+  const cutoffMs = parsed.ms + PAYMENT_WINDOW_HOURS * 60 * 60 * 1000;
+  let paymentCutoffLabel = '';
+  try {
+    paymentCutoffLabel = new Date(cutoffMs).toLocaleString('en-GB', {
+      timeZone: APP_TIMEZONE,
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    paymentCutoffLabel = new Date(cutoffMs + BST_OFFSET_MS).toISOString().slice(0, 16).replace('T', ' ');
+  }
+
+  if (hoursSinceClose > PAYMENT_WINDOW_HOURS) {
+    return {
+      state: 'over_72h',
+      expired: true,
+      over72h: true,
+      hoursSinceClose,
+      elapsedLabel,
+      paymentCutoffLabel,
+      summary: `Deadline passed ${elapsedLabel} (72h payment window closed ${paymentCutoffLabel} BST). Cannot save in Studying or Unpaid stage — use "Past Deadline - Needs Setup", "Paid & Confirmed" (with Password), or "Expired".`,
+    };
+  }
+
+  const leftHours = Math.max(0, Math.floor(PAYMENT_WINDOW_HOURS - hoursSinceClose));
+  return {
+    state: 'grace_72h',
+    expired: true,
+    over72h: false,
+    hoursSinceClose,
+    elapsedLabel,
+    paymentCutoffLabel,
+    summary: `Deadline passed ${elapsedLabel} (~${leftHours}h left in 72h payment window). Cannot save in Studying stage — pick "Applied - Payment Pending", "Past Deadline - Needs Setup", "Paid & Confirmed", or "Expired".`,
+  };
+}
+
 export function getStageRank(status: string): number {
   switch (status) {
     case 'Studying':
       return 0;
+    case 'Past Deadline - Needs Setup':
+      return 0.5;
     case 'Applied - Payment Pending':
       return 1;
     case 'Paid & Confirmed':
@@ -573,7 +670,7 @@ export function analyzeStageRollback(
     clearsPassword = Boolean(previous.password.trim());
     clearsPaymentRef = Boolean(previous.paymentRef.trim());
     clearsAppliedAt = Boolean(previous.appliedAt.trim());
-  } else if (nextStatus === 'Applied - Payment Pending') {
+  } else if (nextStatus === 'Applied - Payment Pending' || nextStatus === 'Past Deadline - Needs Setup') {
     docsToTrash = fileLinks.filter((l) => l.kind === 'paid' || l.kind === 'admit');
     notePrefixesToStrip = ['Applicant Copy (Paid)', 'Admit Card', 'Exam Info'];
     clearsPassword = Boolean(previous.password.trim());
@@ -645,7 +742,9 @@ export function applyRollbackCleanup(
   trashedDocLabels: string[]
 ): JobRecord {
   const nextPayment =
-    impact.toStatus === 'Studying' || impact.toStatus === 'Expired'
+    impact.toStatus === 'Studying' ||
+    impact.toStatus === 'Expired' ||
+    impact.toStatus === 'Past Deadline - Needs Setup'
       ? 'Unpaid'
       : impact.toStatus === 'Applied - Payment Pending'
         ? 'Pending'
@@ -688,7 +787,7 @@ export function validateJobCrossCheck(
   target: Pick<
     JobRecord,
     'postName' | 'organization' | 'status' | 'paymentStatus' | 'paymentRef' | 'userId' | 'password' | 'notes'
-  > & { id?: string; rowNumber?: number },
+  > & { id?: string; rowNumber?: number; endDate?: string },
   allJobs: JobRecord[],
   opts?: { previous?: JobRecord | null; extractedDoc?: ExtractedApplicantCopy | null }
 ): { errors: string[]; warnings: string[] } {
@@ -721,6 +820,20 @@ export function validateJobCrossCheck(
     }
   }
 
+  // Past-deadline enforcement on new saves or explicit status/deadline changes
+  const deadlineAssessment = assessCircularDeadline(target.endDate || '');
+  const statusOrDeadlineChanged =
+    !opts?.previous ||
+    opts.previous.status !== target.status ||
+    (target.endDate !== undefined && opts.previous.endDate !== target.endDate);
+  if (deadlineAssessment.expired && statusOrDeadlineChanged) {
+    if (target.status === 'Studying') {
+      errors.push(deadlineAssessment.summary);
+    } else if (deadlineAssessment.over72h && target.status === 'Applied - Payment Pending') {
+      errors.push(deadlineAssessment.summary);
+    }
+  }
+
   if (
     (target.status === 'Paid & Confirmed' || target.status === 'Admit Card Ready') &&
     target.paymentStatus !== 'Paid'
@@ -746,6 +859,7 @@ export function validateJobCrossCheck(
   const rollbackWillClearPassword = Boolean(
     opts?.previous && analyzeStageRollback(opts.previous, target.status)?.clearsPassword
   );
+  const isNeedsSetupStage = target.status === 'Past Deadline - Needs Setup';
   if (paidStage && !pwd) {
     if (!opts?.previous || !prevPaidStage || statusOrPaymentChanged) {
       errors.push(
@@ -756,7 +870,7 @@ export function validateJobCrossCheck(
         `This paid application has no Password / Key saved yet. Add it in Status & Keys to keep Admit Card access ready.`
       );
     }
-  } else if (!paidStage && pwd && !rollbackWillClearPassword) {
+  } else if (!paidStage && pwd && !rollbackWillClearPassword && !isNeedsSetupStage) {
     errors.push(
       'Password / Key cannot be saved before payment is completed. Mark status as "Paid & Confirmed" (and Payment as "Paid") first, or clear the password.'
     );

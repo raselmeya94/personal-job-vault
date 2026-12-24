@@ -269,7 +269,8 @@ function suggestStage(
     if (
       currStatus === 'Paid & Confirmed' ||
       currStatus === 'Admit Card Ready' ||
-      currStatus === 'Exam Done'
+      currStatus === 'Exam Done' ||
+      currStatus === 'Past Deadline - Needs Setup'
     ) {
       return { status: currStatus, paymentStatus: currPayment };
     }
@@ -372,16 +373,23 @@ export function UploadApplicantCopyModal({
       normalizedUid !== existingRowUid
   );
 
+  const isNeedsSetupTarget = nextStatus === 'Past Deadline - Needs Setup';
+  const normalizedPwdInput = normalizePasswordValue(password);
+  const effectiveNextStatus: ApplicationStatus =
+    isNeedsSetupTarget && normalizedPwdInput ? 'Paid & Confirmed' : nextStatus;
+  const effectiveNextPayment: PaymentStatus =
+    isNeedsSetupTarget && normalizedPwdInput ? 'Paid' : nextPaymentStatus;
   const isPaidUploadStage = isPaidOrBeyondStage(nextStatus, nextPaymentStatus);
-  const effectivePassword = isPaidUploadStage ? password : matchedJob?.password || password;
-  const missingPaidPassword = isPaidUploadStage && !normalizePasswordValue(password);
+  const showPasswordField = isPaidUploadStage || isNeedsSetupTarget;
+  const effectivePassword = showPasswordField ? password : matchedJob?.password || password;
+  const missingPaidPassword = isPaidUploadStage && !normalizedPwdInput;
 
   const crossCheck = matchedJob
     ? validateJobCrossCheck(
         {
           ...matchedJob,
-          status: nextStatus,
-          paymentStatus: nextPaymentStatus,
+          status: effectiveNextStatus,
+          paymentStatus: effectiveNextPayment,
           userId,
           password: effectivePassword,
         },
@@ -641,10 +649,10 @@ export function UploadApplicantCopyModal({
       file: selectedFile,
       documentType: docType,
       desiredFileName,
-      nextStatus,
-      nextPaymentStatus,
+      nextStatus: effectiveNextStatus,
+      nextPaymentStatus: effectiveNextPayment,
       userId: userId.trim(),
-      password: isPaidUploadStage ? password.trim() : undefined,
+      password: showPasswordField ? password.trim() : undefined,
       appliedAt: appliedAt.trim() || new Date().toISOString(),
       feeDeadline: extracted?.feeDeadline || '',
       paymentInstruction: extracted?.paymentInstruction || '',
@@ -1057,10 +1065,10 @@ export function UploadApplicantCopyModal({
                   </span>
                   <ArrowRight className="h-3.5 w-3.5 text-teal-700" />
                   <span className="rounded bg-teal-700 px-2 py-0.5 font-medium text-white">
-                    {nextStatus}
+                    {effectiveNextStatus}
                   </span>
                   <span className="ml-auto font-mono text-[11px] text-teal-900">
-                    Payment: {nextPaymentStatus}
+                    Payment: {effectiveNextPayment}
                   </span>
                 </div>
               )}
@@ -1111,23 +1119,34 @@ export function UploadApplicantCopyModal({
                   </select>
                 </label>
 
-                {isPaidUploadStage && (
+                {showPasswordField && (
                   <label className="block sm:col-span-2">
                     <span className="mb-1 block text-xs font-medium text-slate-700">
-                      Password / Key * (required for Paid / {nextStatus})
+                      {isNeedsSetupTarget
+                        ? 'Password / Key (optional — entering marks Paid & Confirmed)'
+                        : `Password / Key * (required for Paid / ${nextStatus})`}
                     </span>
                     <input
                       type="text"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      required
-                      placeholder="Enter password received after payment"
+                      required={isPaidUploadStage}
+                      placeholder={
+                        isNeedsSetupTarget
+                          ? 'Enter password if already paid (auto-promotes to Paid)'
+                          : 'Enter password received after payment'
+                      }
                       className={`w-full rounded-md border px-3 py-2 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 ${
                         missingPaidPassword
                           ? 'border-red-400 bg-red-50/40 focus:border-red-600 focus:ring-red-600/15'
                           : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
                       }`}
                     />
+                    {isNeedsSetupTarget && normalizedPwdInput && (
+                      <span className="mt-1 block text-[11px] font-medium text-emerald-700">
+                        Password detected — will auto-promote to Paid &amp; Confirmed.
+                      </span>
+                    )}
                     {missingPaidPassword && (
                       <span className="mt-1 block text-[11px] text-red-700">
                         You only get the password after payment — enter it before saving Paid / Admit Card status.

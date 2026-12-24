@@ -1,5 +1,6 @@
 export type ApplicationStatus =
   | 'Studying'
+  | 'Past Deadline - Needs Setup'
   | 'Applied - Payment Pending'
   | 'Paid & Confirmed'
   | 'Admit Card Ready'
@@ -161,6 +162,7 @@ export const EMPTY_AUTOFILL_PROFILE: AutofillProfile = {
 
 export const APPLICATION_STATUSES: ApplicationStatus[] = [
   'Studying',
+  'Past Deadline - Needs Setup',
   'Applied - Payment Pending',
   'Paid & Confirmed',
   'Admit Card Ready',

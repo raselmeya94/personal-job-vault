@@ -68,7 +68,7 @@ function buildManifest(options: ExtensionBuildOptions) {
   const manifest: Record<string, any> = {
     manifest_version: 3,
     name: 'JobVault — Personal Job Tracker',
-    version: '1.8.4',
+    version: '1.8.5',
     description:
       'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, 2-stage background circular extraction, quick Applicant Copy / Admit Card Drive upload with auto stage upgrade, autofill portals, admit-card keys, and 72-hour unpaid payment alerts.',
     permissions: [
@@ -343,13 +343,15 @@ function buildPopupHtml(): string {
             </div>
             <div class="two-col">
               <label>Start (BST) <input id="extStart" type="text" placeholder="YYYY-MM-DD HH:mm" /></label>
-              <label>Deadline (BST) <input id="extEnd" type="text" placeholder="YYYY-MM-DD HH:mm" /></label>
+              <label><span id="extEndLabel">Deadline (BST)</span> <input id="extEnd" type="text" placeholder="YYYY-MM-DD HH:mm" /></label>
             </div>
+            <div id="extEndHint" class="field-hint error hidden"></div>
             <label>Qualifications <textarea id="extQual" rows="2"></textarea></label>
             <label>Apply URL <input id="extUrl" type="url" /></label>
             <label>Initial Status
               <select id="extStatus">
                 <option value="Studying">Studying</option>
+                <option value="Past Deadline - Needs Setup">Past Deadline - Needs Setup</option>
                 <option value="Applied - Payment Pending">Applied (Start 72h timer)</option>
                 <option value="Paid & Confirmed">Paid &amp; Confirmed</option>
                 <option value="Expired">Expired</option>
@@ -413,6 +415,7 @@ function buildPopupHtml(): string {
                 <label>Next Status
                   <select id="docNextStatus">
                     <option value="Studying">Studying</option>
+                    <option value="Past Deadline - Needs Setup">Past Deadline - Needs Setup</option>
                     <option value="Applied - Payment Pending">Applied - Payment Pending</option>
                     <option value="Paid & Confirmed">Paid &amp; Confirmed</option>
                     <option value="Admit Card Ready">Admit Card Ready</option>
@@ -432,7 +435,7 @@ function buildPopupHtml(): string {
                 <label>Applied At <input id="docAppliedAt" type="text" placeholder="ISO / BST time" /></label>
               </div>
               <div id="docPasswordWrap" class="hidden">
-                <label>Password / Key * (required for Paid)
+                <label><span id="docPasswordLabel">Password / Key * (required for Paid)</span>
                   <input id="docPassword" type="text" placeholder="Enter password received after payment" />
                 </label>
                 <div id="docPasswordHint" class="field-hint error hidden"></div>
@@ -473,6 +476,7 @@ function buildPopupHtml(): string {
               <label>Status
                 <select id="keyStatus">
                   <option value="Studying">Studying</option>
+                  <option value="Past Deadline - Needs Setup">Past Deadline - Needs Setup</option>
                   <option value="Applied - Payment Pending">Applied - Payment Pending</option>
                   <option value="Paid & Confirmed">Paid &amp; Confirmed</option>
                   <option value="Admit Card Ready">Admit Card Ready</option>
@@ -1275,6 +1279,7 @@ function evaluateRowAlert(row, nowMs) {
 
   if (
     paymentStatus !== 'Paid' &&
+    status !== 'Past Deadline - Needs Setup' &&
     status !== 'Paid & Confirmed' &&
     status !== 'Admit Card Ready' &&
     status !== 'Exam Done' &&
@@ -2311,7 +2316,7 @@ function getPaymentCountdown(row) {
   const pay = String(row[14] || 'Unpaid');
   const updatedAt = String(row[19] || '');
   const appliedAt = String(row[20] || '');
-  if (pay === 'Paid' || status === 'Paid & Confirmed' || status === 'Admit Card Ready' || status === 'Exam Done' || status === 'Expired') {
+  if (pay === 'Paid' || status === 'Past Deadline - Needs Setup' || status === 'Paid & Confirmed' || status === 'Admit Card Ready' || status === 'Exam Done' || status === 'Expired') {
     return null;
   }
   if (status !== 'Applied - Payment Pending' && pay !== 'Pending' && !appliedAt) return null;
@@ -2376,6 +2381,99 @@ function getDeadlineStatusBst(endDate, nowMs) {
     hasTime: false,
     hoursLeft: daysLeft * 24,
   };
+}
+
+function assessCircularDeadlineBst(endDate, nowMs) {
+  const raw = String(endDate || '').trim();
+  const m = /^(\\d{4}-\\d{2}-\\d{2})(?:[T\\s]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?$/.exec(raw);
+  if (!m) return { state: 'unknown', expired: false, over72h: false, badgeLabel: '', summary: '' };
+  const parts = m[1].split('-');
+  const ey = Number(parts[0]), em = Number(parts[1]), ed = Number(parts[2]);
+  const endDayMs = Date.UTC(ey, em - 1, ed);
+  const check = new Date(endDayMs);
+  if (check.getUTCFullYear() !== ey || check.getUTCMonth() !== em - 1 || check.getUTCDate() !== ed) {
+    return { state: 'unknown', expired: false, over72h: false, badgeLabel: '', summary: '' };
+  }
+  const hasTime = m[2] !== undefined && m[3] !== undefined;
+  let deadlineMs;
+  if (hasTime) {
+    const hh = Number(m[2]), mm = Number(m[3]), ss = m[4] !== undefined ? Number(m[4]) : 0;
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) {
+      return { state: 'unknown', expired: false, over72h: false, badgeLabel: '', summary: '' };
+    }
+    deadlineMs = endDayMs + (hh * 3600 + mm * 60 + ss) * 1000 - 6 * 3600000;
+  } else {
+    deadlineMs = endDayMs + (23 * 3600 + 59 * 60 + 59) * 1000 - 6 * 3600000;
+  }
+  const refNow = typeof nowMs === 'number' ? nowMs : Date.now();
+  const elapsedMs = refNow - deadlineMs;
+  if (elapsedMs <= 0) {
+    return { state: 'active', expired: false, over72h: false, badgeLabel: '', summary: '' };
+  }
+  const elapsedHours = elapsedMs / 3600000;
+  const elapsedDays = Math.floor(elapsedHours / 24);
+  const remH = Math.floor(elapsedHours % 24);
+  const elapsedLabel = elapsedDays >= 1 ? elapsedDays + 'd ' + remH + 'h ago' : Math.max(1, Math.floor(elapsedHours)) + 'h ago';
+  if (elapsedHours > PAYMENT_WINDOW_HOURS) {
+    return {
+      state: 'over_72h',
+      expired: true,
+      over72h: true,
+      badgeLabel: 'DATE & 72H OVER',
+      summary: 'Deadline passed ' + elapsedLabel + ' (72h payment window over). Save under "Past Deadline - Needs Setup" until User ID, Unpaid Copy & Password are set.',
+    };
+  }
+  return {
+    state: 'grace_72h',
+    expired: true,
+    over72h: false,
+    badgeLabel: 'DEADLINE OVER',
+    summary: 'Deadline passed ' + elapsedLabel + ' (within 72h payment window). Cannot save in Studying — use Applied - Payment Pending or Needs Setup.',
+  };
+}
+
+function syncExtDeadlineUi(autoSwitch) {
+  const endInput = $('extEnd');
+  const endLabel = $('extEndLabel');
+  const hint = $('extEndHint');
+  const statusSel = $('extStatus');
+  if (!endInput || !statusSel) return assessCircularDeadlineBst('', Date.now());
+  const dl = assessCircularDeadlineBst(endInput.value, Date.now());
+
+  if (dl.expired) {
+    endInput.classList.add('input-err');
+    if (endLabel) endLabel.textContent = 'Deadline (BST) — ' + dl.badgeLabel;
+    if (hint) {
+      hint.textContent = dl.summary;
+      hint.classList.remove('hidden');
+    }
+  } else {
+    endInput.classList.remove('input-err');
+    if (endLabel) endLabel.textContent = 'Deadline (BST)';
+    if (hint) {
+      hint.textContent = '';
+      hint.classList.add('hidden');
+    }
+  }
+
+  for (const opt of Array.from(statusSel.options)) {
+    if (opt.value === 'Studying') {
+      opt.disabled = dl.expired;
+      opt.textContent = dl.expired ? 'Studying (deadline over)' : 'Studying';
+    } else if (opt.value === 'Applied - Payment Pending') {
+      opt.disabled = dl.over72h;
+      opt.textContent = dl.over72h ? 'Applied - Payment Pending (72h over)' : 'Applied (Start 72h timer)';
+    }
+  }
+
+  if (autoSwitch) {
+    if (dl.over72h && (statusSel.value === 'Studying' || statusSel.value === 'Applied - Payment Pending')) {
+      statusSel.value = 'Past Deadline - Needs Setup';
+    } else if (dl.expired && statusSel.value === 'Studying') {
+      statusSel.value = 'Applied - Payment Pending';
+    }
+  }
+  return dl;
 }
 
 function updateStatsAndAlerts() {
@@ -2474,6 +2572,7 @@ function fillExtractedForm(data, circularFallback) {
   $('extQual').value = data.qualifications || '';
   $('extUrl').value = data.applyUrl || base.applyUrl || '';
   $('extFee').value = data.applicationFee || base.applicationFee || '';
+  syncExtDeadlineUi(true);
 }
 
 function fileToBase64(file) {
@@ -2756,6 +2855,7 @@ function normalizePasswordValue(raw) {
 
 function getStageRank(status) {
   if (status === 'Studying') return 0;
+  if (status === 'Past Deadline - Needs Setup') return 0.5;
   if (status === 'Applied - Payment Pending') return 1;
   if (status === 'Paid & Confirmed') return 2;
   if (status === 'Admit Card Ready') return 3;
@@ -2806,7 +2906,7 @@ function analyzeKeyRollback(prevRow, nextStatus) {
     clearsPassword = Boolean(String(prevRow[17] || '').trim());
     clearsTxId = Boolean(String(prevRow[15] || '').trim());
     clearsAppliedAt = Boolean(String(prevRow[20] || '').trim());
-  } else if (nextStatus === 'Applied - Payment Pending') {
+  } else if (nextStatus === 'Applied - Payment Pending' || nextStatus === 'Past Deadline - Needs Setup') {
     docsToTrash = fileLinks.filter((l) => l.kind === 'paid' || l.kind === 'admit');
     prefixes = ['Applicant Copy (Paid)', 'Admit Card', 'Exam Info'];
     clearsPassword = Boolean(String(prevRow[17] || '').trim());
@@ -2878,25 +2978,36 @@ function syncKeyRollbackUi() {
 function syncDocPasswordUi() {
   const nextStatus = $('docNextStatus').value;
   const nextPayment = $('docNextPayment').value;
+  const isNeedsSetup = nextStatus === 'Past Deadline - Needs Setup';
   const paidStage = isPaidOrBeyondStage(nextStatus, nextPayment);
   const wrap = $('docPasswordWrap');
+  const label = $('docPasswordLabel');
   const input = $('docPassword');
   const hint = $('docPasswordHint');
   const pwd = normalizePasswordValue(input.value);
-  if (paidStage || pwd) {
+  if (paidStage || isNeedsSetup || pwd) {
     wrap.classList.remove('hidden');
   } else {
     wrap.classList.add('hidden');
   }
+  if (label) {
+    label.textContent = isNeedsSetup
+      ? 'Password / Key (optional — marks Paid & Confirmed)'
+      : 'Password / Key * (required for Paid)';
+  }
   const missingPwd = paidStage && !pwd;
-  const earlyPwd = !paidStage && Boolean(pwd);
+  const earlyPwd = !paidStage && !isNeedsSetup && Boolean(pwd);
   input.classList.toggle('input-err', missingPwd || earlyPwd);
-  if (missingPwd) {
+  hint.classList.remove('error', 'muted', 'hidden');
+  if (isNeedsSetup && pwd) {
+    hint.textContent = 'Password entered — will automatically save as Paid & Confirmed.';
+    hint.classList.add('muted');
+  } else if (missingPwd) {
     hint.textContent = 'You only get the password after payment — enter it before moving to Paid / Admit Card.';
-    hint.classList.remove('hidden');
+    hint.classList.add('error');
   } else if (earlyPwd) {
     hint.textContent = 'Password cannot be saved before payment. Mark Paid first or clear it.';
-    hint.classList.remove('hidden');
+    hint.classList.add('error');
   } else {
     hint.classList.add('hidden');
   }
@@ -2905,24 +3016,39 @@ function syncDocPasswordUi() {
 function syncKeyPasswordUi() {
   const nextStatus = $('keyStatus').value;
   const nextPayment = $('keyPayment').value;
+  const isNeedsSetup = nextStatus === 'Past Deadline - Needs Setup';
   const paidStage = isPaidOrBeyondStage(nextStatus, nextPayment);
   const input = $('keyPassword');
   const label = $('keyPasswordLabel');
   const hint = $('keyPasswordHint');
   const raw = input.value;
   const pwd = normalizePasswordValue(raw);
-  const lockInput = !paidStage && !raw.trim();
+  const lockInput = !paidStage && !isNeedsSetup && !raw.trim();
 
   input.disabled = lockInput;
-  input.placeholder = paidStage ? 'Required — post-payment password' : 'Issued only after payment';
-  label.textContent = paidStage ? 'Password / Key * (Paid)' : 'Password / Key (after paid)';
+  input.placeholder = isNeedsSetup
+    ? 'Enter password to mark Paid'
+    : paidStage
+      ? 'Required — post-payment password'
+      : 'Issued only after payment';
+  label.textContent = isNeedsSetup
+    ? 'Password / Key (marks Paid if set)'
+    : paidStage
+      ? 'Password / Key * (Paid)'
+      : 'Password / Key (after paid)';
 
   const missingPwd = paidStage && !pwd;
-  const earlyPwd = !paidStage && Boolean(pwd);
+  const earlyPwd = !paidStage && !isNeedsSetup && Boolean(pwd);
   input.classList.toggle('input-err', !lockInput && (missingPwd || earlyPwd));
 
   hint.classList.remove('error', 'muted', 'hidden');
-  if (!paidStage && !earlyPwd) {
+  if (isNeedsSetup && pwd) {
+    hint.textContent = 'Will automatically promote to Paid & Confirmed when saved.';
+    hint.classList.add('muted');
+  } else if (isNeedsSetup) {
+    hint.textContent = 'Leave blank to stay in Needs Setup until you have the password.';
+    hint.classList.add('muted');
+  } else if (!paidStage && !earlyPwd) {
     hint.textContent = 'Password unlocks once status/payment is marked Paid.';
     hint.classList.add('muted');
   } else if (missingPwd) {
@@ -2946,9 +3072,10 @@ function evaluateDocValidation() {
   const nextStatus = $('docNextStatus').value;
   const nextPayment = $('docNextPayment').value;
   const docPwd = normalizePasswordValue($('docPassword').value);
+  const isNeedsSetup = nextStatus === 'Past Deadline - Needs Setup';
   const isPaidStage = isPaidOrBeyondStage(nextStatus, nextPayment);
   const missingPaidPassword = isPaidStage && !docPwd;
-  const earlyPassword = !isPaidStage && Boolean(docPwd);
+  const earlyPassword = !isPaidStage && !isNeedsSetup && Boolean(docPwd);
   const stagePaymentConflict =
     ((nextStatus === 'Paid & Confirmed' || nextStatus === 'Admit Card Ready') && nextPayment !== 'Paid') ||
     (nextStatus === 'Applied - Payment Pending' && nextPayment === 'Paid');
@@ -3253,6 +3380,9 @@ function suggestDocStage(docType, row) {
     return { status: currStatus === 'Admit Card Ready' ? 'Admit Card Ready' : 'Paid & Confirmed', payment: 'Paid' };
   }
   if (docType === 'applicant_unpaid') {
+    if (currStatus === 'Past Deadline - Needs Setup') {
+      return { status: 'Past Deadline - Needs Setup', payment: 'Unpaid' };
+    }
     if (currStatus === 'Paid & Confirmed' || currStatus === 'Admit Card Ready' || currStatus === 'Exam Done') {
       return { status: currStatus, payment: currPay };
     }
@@ -4091,16 +4221,32 @@ async function init() {
     renderPostList();
   });
 
+  $('extEnd').addEventListener('input', () => syncExtDeadlineUi(true));
+  $('extStatus').addEventListener('change', () => syncExtDeadlineUi(false));
+
   $('batchSaveBtn').addEventListener('click', async () => {
     const indices = Array.from(checkedPostIndices).sort((a, b) => a - b);
     if (!indices.length || !lastExtractedCircular) return;
+    const status = $('extStatus').value;
+    const baseEnd = lastExtractedCircular.endDate || $('extEnd').value.trim();
+    const baseDl = assessCircularDeadlineBst(baseEnd, Date.now());
+    if (status === 'Studying' && baseDl.expired) {
+      showFeedback('scanFeedback', 'scanMsg', 'Deadline is over — cannot batch-save in Studying. Choose Past Deadline - Needs Setup or Applied - Payment Pending.', 'error');
+      return;
+    }
+    if (status === 'Applied - Payment Pending' && baseDl.over72h) {
+      showFeedback('scanFeedback', 'scanMsg', '72h payment window is over — cannot save in Applied - Payment Pending. Choose Past Deadline - Needs Setup.', 'error');
+      return;
+    }
     $('batchSaveBtn').disabled = true;
     try {
-      const status = $('extStatus').value;
       const rows = [];
       indices.forEach((idx) => {
         const p = extractedPosts[idx];
         if (!p || !p.postName) return;
+        const postEnd = p.endDate || baseEnd;
+        const postDl = assessCircularDeadlineBst(postEnd, Date.now());
+        const effectiveStatus = status === 'Studying' && postDl.expired ? 'Past Deadline - Needs Setup' : status;
         const built = buildSheetRow({
           organization: lastExtractedCircular.organization || $('extOrg').value.trim(),
           postName: p.postName || '',
@@ -4109,13 +4255,13 @@ async function init() {
           salary: p.salary || '',
           vacancies: p.vacancies || '',
           startDate: lastExtractedCircular.startDate || $('extStart').value.trim(),
-          endDate: lastExtractedCircular.endDate || $('extEnd').value.trim(),
+          endDate: postEnd,
           qualifications: p.qualifications || '',
           ageLimit: lastExtractedCircular.ageLimit || '',
           applicationFee: p.applicationFee || lastExtractedCircular.applicationFee || '',
           applyUrl: lastExtractedCircular.applyUrl || $('extUrl').value.trim(),
           admitCardHint: lastExtractedCircular.admitCardHint || '',
-          status,
+          status: effectiveStatus,
         });
         rows.push(built.row);
       });
@@ -4150,9 +4296,20 @@ async function init() {
       showFeedback('scanFeedback', 'scanMsg', 'Post Name is required.', 'error');
       return;
     }
+    const status = $('extStatus').value;
+    const dl = assessCircularDeadlineBst($('extEnd').value.trim(), Date.now());
+    if (status === 'Studying' && dl.expired) {
+      syncExtDeadlineUi(false);
+      showFeedback('scanFeedback', 'scanMsg', 'Application deadline is already over — cannot save in Studying. Choose Past Deadline - Needs Setup or Applied - Payment Pending.', 'error');
+      return;
+    }
+    if (status === 'Applied - Payment Pending' && dl.over72h) {
+      syncExtDeadlineUi(false);
+      showFeedback('scanFeedback', 'scanMsg', '72h payment window is already over — cannot save in Applied - Payment Pending. Choose Past Deadline - Needs Setup.', 'error');
+      return;
+    }
     $('saveJobBtn').disabled = true;
     try {
-      const status = $('extStatus').value;
       const built = buildSheetRow({
         organization: $('extOrg').value.trim(),
         postName,
@@ -4249,7 +4406,7 @@ async function init() {
 
   $('docNextStatus').addEventListener('change', () => {
     const s = $('docNextStatus').value;
-    if (s === 'Studying') $('docNextPayment').value = 'Unpaid';
+    if (s === 'Studying' || s === 'Past Deadline - Needs Setup') $('docNextPayment').value = 'Unpaid';
     else if (s === 'Applied - Payment Pending' && $('docNextPayment').value === 'Unpaid') $('docNextPayment').value = 'Pending';
     else if (s === 'Paid & Confirmed' || s === 'Admit Card Ready') $('docNextPayment').value = 'Paid';
     renderDocValidation();
@@ -4410,9 +4567,13 @@ async function init() {
     const item = loadedJobs[Number(idxVal)];
     const userId = $('docUserId').value.trim();
     const docPassword = $('docPassword').value.trim();
+    const docPwdNorm = normalizePasswordValue(docPassword);
     const appliedAt = $('docAppliedAt').value.trim() || item.row[20] || new Date().toISOString();
-    const nextStatus = $('docNextStatus').value;
-    const nextPayment = $('docNextPayment').value;
+    const rawNextStatus = $('docNextStatus').value;
+    const rawNextPayment = $('docNextPayment').value;
+    const autoPromoteDocPaid = rawNextStatus === 'Past Deadline - Needs Setup' && Boolean(docPwdNorm);
+    const nextStatus = autoPromoteDocPaid ? 'Paid & Confirmed' : rawNextStatus;
+    const nextPayment = autoPromoteDocPaid ? 'Paid' : rawNextPayment;
     const desiredName = buildDocFileName(selectedDocType, userId, selectedDocFile);
     const noteLabel = selectedDocType === 'admit_card'
       ? 'Admit Card'
@@ -4457,7 +4618,7 @@ async function init() {
       updatedRow[13] = nextStatus;
       updatedRow[14] = nextPayment;
       if (userId) updatedRow[16] = userId;
-      if (valRes.isPaidStage && docPassword) updatedRow[17] = docPassword;
+      if ((valRes.isPaidStage || autoPromoteDocPaid) && docPassword) updatedRow[17] = docPassword;
       updatedRow[18] = mergeDriveNotes(updatedRow[18], noteUpdates);
       updatedRow[19] = nowIso;
       if (nextStatus === 'Applied - Payment Pending' || nextStatus === 'Paid & Confirmed' || nextStatus === 'Admit Card Ready' || !updatedRow[20]) {
@@ -4528,7 +4689,7 @@ async function init() {
 
   $('keyStatus').addEventListener('change', () => {
     const nextStatus = $('keyStatus').value;
-    if (nextStatus === 'Studying' || nextStatus === 'Expired') {
+    if (nextStatus === 'Studying' || nextStatus === 'Past Deadline - Needs Setup' || nextStatus === 'Expired') {
       $('keyPayment').value = 'Unpaid';
     } else if (nextStatus === 'Applied - Payment Pending' && $('keyPayment').value === 'Unpaid') {
       $('keyPayment').value = 'Pending';
@@ -4562,12 +4723,15 @@ async function init() {
     if (idx === '') return;
     const item = loadedJobs[Number(idx)];
     if (!item) return;
-    const nextStatus = $('keyStatus').value;
-    const nextPayment = $('keyPayment').value;
+    const rawNextStatus = $('keyStatus').value;
+    const rawNextPayment = $('keyPayment').value;
     const rawUid = $('keyUserId').value.trim();
     const uidNorm = /^(n\\/?a|none|-+)$/i.test(rawUid) ? '' : rawUid.toUpperCase();
     const rawPwd = $('keyPassword').value.trim();
     const pwdNorm = normalizePasswordValue(rawPwd);
+    const autoPromoteKeyPaid = rawNextStatus === 'Past Deadline - Needs Setup' && Boolean(pwdNorm);
+    const nextStatus = autoPromoteKeyPaid ? 'Paid & Confirmed' : rawNextStatus;
+    const nextPayment = autoPromoteKeyPaid ? 'Paid' : rawNextPayment;
 
     if (rawUid && /\\s/.test(rawUid)) {
       showFeedback('keysFeedback', 'keysMsg', 'User ID cannot contain spaces — enter only the ID code.', 'error');
@@ -4628,7 +4792,7 @@ async function init() {
         if (ok) trashedLabels.push(doc.label);
         else failedLabels.push(doc.label);
       }
-      const nextPayRollback = (nextStatus === 'Studying' || nextStatus === 'Expired')
+      const nextPayRollback = (nextStatus === 'Studying' || nextStatus === 'Past Deadline - Needs Setup' || nextStatus === 'Expired')
         ? 'Unpaid'
         : nextStatus === 'Applied - Payment Pending'
           ? 'Pending'
@@ -4672,6 +4836,10 @@ async function init() {
       item.row = updatedRow;
       await setStorage({ jobvaultCachedJobs: loadedJobs.map((x) => x.row) });
       updateStatsAndAlerts();
+      if (autoPromoteKeyPaid) {
+        $('keyStatus').value = updatedRow[13];
+        $('keyPayment').value = updatedRow[14];
+      }
       if (rollback) {
         $('keyPayment').value = updatedRow[14];
         $('keyTxId').value = updatedRow[15];
@@ -4687,6 +4855,8 @@ async function init() {
         showFeedback('keysFeedback', 'keysMsg', 'Rolled back to ' + nextStatus + ', but could not trash ' + failedLabels.join(', ') + ' in Drive. Remove it manually.', 'warning');
       } else if (rollback) {
         showFeedback('keysFeedback', 'keysMsg', trashedLabels.length ? 'Rolled back to ' + nextStatus + ' and moved ' + trashedLabels.join(', ') + ' to Drive Trash.' : 'Rolled back to ' + nextStatus + '.');
+      } else if (autoPromoteKeyPaid) {
+        showFeedback('keysFeedback', 'keysMsg', 'Password saved — promoted to Paid & Confirmed (Paid)!');
       } else {
         showFeedback('keysFeedback', 'keysMsg', nextPayment === 'Paid' ? 'Paid & keys saved! Payment alerts stopped.' : 'Updated row ' + item.rowNumber + ' in Google Sheets.');
       }
@@ -4753,7 +4923,7 @@ document.addEventListener('DOMContentLoaded', init);
 
 function buildReadme(options: ExtensionBuildOptions): string {
   const dedicated = (options.chromeExtensionClientId || '').trim();
-  return `# JobVault Chrome Extension (v1.8.4)
+  return `# JobVault Chrome Extension (v1.8.5)
 
 Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, 2-stage background circular PDF extraction matching the web app, quick Applicant Copy / Admit Card upload into Google Drive (\`JobVault Documents/{Job Title}/\`) with automatic stage upgrade & 72h timer start/stop, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
 

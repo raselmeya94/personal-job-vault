@@ -29,6 +29,7 @@ import {
 } from '../types';
 import { generateJobId } from '../lib/googleSheets';
 import {
+  assessCircularDeadline,
   formatTime12h,
   isPaidOrBeyondStage,
   normalizePasswordValue,
@@ -538,6 +539,32 @@ export function ExtractCircularView({
         notify('success', 'Circular extracted', `${extractedPosts.length > 1 ? extractedPosts.length + ' posts' : 'Details'} filled in. Compare with the PDF preview before saving.`);
       }
       const isMultiPost = extractedPosts.length > 1;
+      const extDeadline = assessCircularDeadline(ext.endDate || '');
+      const autoStatus: ApplicationStatus =
+        extDeadline.state === 'over_72h'
+          ? 'Past Deadline - Needs Setup'
+          : extDeadline.state === 'grace_72h'
+            ? 'Applied - Payment Pending'
+            : 'Studying';
+      const autoPayment: PaymentStatus =
+        autoStatus === 'Applied - Payment Pending' ? 'Pending' : 'Unpaid';
+
+      if (extDeadline.state === 'over_72h') {
+        notify(
+          'warning',
+          'Deadline & 72h payment passed',
+          `Closed ${extDeadline.elapsedLabel}. Switched away from Studying/Unpaid to "Past Deadline - Needs Setup" until you add User ID, Unpaid Copy & Password (setting Password marks Paid).`,
+          14000
+        );
+      } else if (extDeadline.state === 'grace_72h') {
+        notify(
+          'warning',
+          'Application deadline passed',
+          `Closed ${extDeadline.elapsedLabel}. Cannot save in Studying — switched to "Applied - Payment Pending" (or pick Expired / Needs Setup).`,
+          12000
+        );
+      }
+
       onSessionChange((prev) => ({
         ...prev,
         posts: extractedPosts,
@@ -560,6 +587,18 @@ export function ExtractCircularView({
           applicationFee: ext.applicationFee || '',
           applyUrl: ext.applyUrl || (mode === 'url' ? pdfUrl.trim() : ''),
           notes: ext.admitCardHint || '',
+          status:
+            extDeadline.expired &&
+            (prev.draft.status === 'Studying' ||
+              (extDeadline.over72h && prev.draft.status === 'Applied - Payment Pending'))
+              ? autoStatus
+              : prev.draft.status,
+          paymentStatus:
+            extDeadline.expired &&
+            (prev.draft.status === 'Studying' ||
+              (extDeadline.over72h && prev.draft.status === 'Applied - Payment Pending'))
+              ? autoPayment
+              : prev.draft.paymentStatus,
         },
       }));
       if (mode !== 'text') setShowPreview(true);
@@ -677,7 +716,21 @@ export function ExtractCircularView({
     >
   ): JobRecord => {
     const nowIso = new Date().toISOString();
-    const lockPayment = draft.status === 'Studying' || draft.status === 'Expired';
+    const normPwd = normalizePasswordValue(draft.password);
+    const promoteFromSetup =
+      draft.status === 'Past Deadline - Needs Setup' && Boolean(normPwd);
+    const effectiveStatus: ApplicationStatus = promoteFromSetup
+      ? 'Paid & Confirmed'
+      : draft.status;
+    const effectivePayment: PaymentStatus = promoteFromSetup
+      ? 'Paid'
+      : draft.status === 'Studying' ||
+          draft.status === 'Expired' ||
+          draft.status === 'Past Deadline - Needs Setup'
+        ? 'Unpaid'
+        : draft.paymentStatus;
+    const lockPayment =
+      effectiveStatus === 'Studying' || effectiveStatus === 'Expired';
     return {
       id: generateJobId(),
       organization: draft.organization.trim(),
@@ -692,16 +745,16 @@ export function ExtractCircularView({
       ageLimit: draft.ageLimit.trim(),
       applicationFee: (overrides?.applicationFee ?? draft.applicationFee).trim(),
       applyUrl: draft.applyUrl.trim(),
-      status: draft.status,
-      paymentStatus: lockPayment ? 'Unpaid' : draft.paymentStatus,
+      status: effectiveStatus,
+      paymentStatus: effectivePayment,
       paymentRef: lockPayment ? '' : draft.paymentRef.trim(),
       userId: lockPayment ? '' : draft.userId.trim(),
       password: lockPayment ? '' : draft.password.trim(),
       notes: draft.notes.trim(),
       updatedAt: nowIso,
       appliedAt:
-        draft.status === 'Applied - Payment Pending' ||
-        draft.status === 'Paid & Confirmed'
+        effectiveStatus === 'Applied - Payment Pending' ||
+        effectiveStatus === 'Paid & Confirmed'
           ? nowIso
           : '',
     };
@@ -733,6 +786,15 @@ export function ExtractCircularView({
       } else {
         const name = (post.postName || '').trim();
         if (!name) continue;
+        const batchDl = assessCircularDeadline(draft.endDate);
+        const batchOtherStatus: ApplicationStatus =
+          draft.status === 'Expired'
+            ? 'Expired'
+            : batchDl.over72h
+              ? 'Past Deadline - Needs Setup'
+              : batchDl.expired
+                ? 'Past Deadline - Needs Setup'
+                : 'Studying';
         records.push({
           ...buildJobRecord({
             postName: name,
@@ -743,7 +805,7 @@ export function ExtractCircularView({
             applicationFee: post.applicationFee || '',
           }),
           // Never copy one post's manual User ID / payment onto other batch-selected posts
-          status: 'Studying',
+          status: batchOtherStatus,
           paymentStatus: 'Unpaid',
           paymentRef: '',
           userId: '',
@@ -770,6 +832,18 @@ export function ExtractCircularView({
       notify('warning', 'Post name is required', 'Enter the Job Post Name before saving to Google Sheets.');
       return;
     }
+    const dlCheck = assessCircularDeadline(draft.endDate);
+    if (dlCheck.expired && draft.status === 'Studying') {
+      setError(dlCheck.summary);
+      notify('error', 'Deadline already over', dlCheck.summary);
+      return;
+    }
+    if (dlCheck.over72h && draft.status === 'Applied - Payment Pending') {
+      setError(dlCheck.summary);
+      notify('error', '72h payment window closed', dlCheck.summary);
+      return;
+    }
+    const isNeedsSetup = draft.status === 'Past Deadline - Needs Setup';
     const paidDraft = isPaidOrBeyondStage(draft.status, draft.paymentStatus);
     const normPwd = normalizePasswordValue(draft.password);
     if (paidDraft && !normPwd) {
@@ -778,7 +852,7 @@ export function ExtractCircularView({
       notify('error', 'Password required for Paid', msg);
       return;
     }
-    if (!paidDraft && normPwd) {
+    if (!paidDraft && normPwd && !isNeedsSetup) {
       const msg = 'Password / Key cannot be saved before payment is completed. Mark status as Paid first or clear the password.';
       setError(msg);
       notify('error', 'Password not allowed before Paid', msg);
@@ -824,6 +898,7 @@ export function ExtractCircularView({
   const isImagePreview = previewMime.startsWith('image/');
   const startDateNeedsCheck = hasExtracted && !isValidIsoDateOrDateTime(draft.startDate);
   const endDateNeedsCheck = hasExtracted && !isValidIsoDateOrDateTime(draft.endDate);
+  const deadlineCheck = assessCircularDeadline(draft.endDate);
   const safeExternalPdfUrl = isSafeHttpUrl(pdfUrl.trim()) ? pdfUrl.trim() : null;
 
   return (
@@ -1377,21 +1452,48 @@ export function ExtractCircularView({
               })()}
             </div>
 
-            {/* End Date & Time with datetime-local picker & verification warning */}
+            {/* End Date & Time with datetime-local picker, expired red alert & verification warning */}
             <div className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-700">
-                Application Deadline (Date &amp; Time · BST)
+              <span className="mb-1 flex flex-wrap items-center justify-between gap-1 text-xs font-medium text-slate-700">
+                <span>Application Deadline (Date &amp; Time · BST)</span>
+                {deadlineCheck.expired && (
+                  <span className="rounded bg-red-700 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+                    {deadlineCheck.over72h ? 'Date & 72h Over' : 'Deadline Over'}
+                  </span>
+                )}
               </span>
               <div className="relative flex items-center">
                 <input
                   type="text"
                   value={draft.endDate}
-                  onChange={(e) => updateDraft({ ...draft, endDate: e.target.value })}
+                  onChange={(e) => {
+                    const nextEnd = e.target.value;
+                    const nextDl = assessCircularDeadline(nextEnd);
+                    updateDraft((prev) => {
+                      let nextStatus = prev.status;
+                      let nextPayment = prev.paymentStatus;
+                      if (nextDl.over72h && (prev.status === 'Studying' || prev.status === 'Applied - Payment Pending')) {
+                        nextStatus = 'Past Deadline - Needs Setup';
+                        nextPayment = 'Unpaid';
+                      } else if (nextDl.state === 'grace_72h' && prev.status === 'Studying') {
+                        nextStatus = 'Applied - Payment Pending';
+                        nextPayment = 'Pending';
+                      }
+                      return {
+                        ...prev,
+                        endDate: nextEnd,
+                        status: nextStatus,
+                        paymentStatus: nextPayment,
+                      };
+                    });
+                  }}
                   placeholder="YYYY-MM-DD HH:mm"
-                  className={`w-full rounded-md border px-3 py-2 pr-9 font-mono text-xs text-slate-900 font-tabular focus:outline-none focus:ring-2 ${
-                    endDateNeedsCheck
-                      ? 'border-amber-400 bg-amber-50/40 focus:border-amber-600 focus:ring-amber-500/20'
-                      : 'border-slate-300 focus:border-teal-700 focus:ring-teal-700/15'
+                  className={`w-full rounded-md border px-3 py-2 pr-9 font-mono text-xs font-tabular focus:outline-none focus:ring-2 ${
+                    deadlineCheck.expired
+                      ? 'border-red-500 bg-red-50/70 font-semibold text-red-950 focus:border-red-700 focus:ring-red-600/20'
+                      : endDateNeedsCheck
+                        ? 'border-amber-400 bg-amber-50/40 text-slate-900 focus:border-amber-600 focus:ring-amber-500/20'
+                        : 'border-slate-300 text-slate-900 focus:border-teal-700 focus:ring-teal-700/15'
                   }`}
                 />
                 <input
@@ -1401,7 +1503,23 @@ export function ExtractCircularView({
                   onChange={(e) => {
                     const nextVal = fromDatetimeLocalValue(e.target.value);
                     if (nextVal) {
-                      updateDraft({ ...draft, endDate: nextVal });
+                      const nextDl = assessCircularDeadline(nextVal);
+                      updateDraft((prev) => ({
+                        ...prev,
+                        endDate: nextVal,
+                        status:
+                          nextDl.over72h && (prev.status === 'Studying' || prev.status === 'Applied - Payment Pending')
+                            ? 'Past Deadline - Needs Setup'
+                            : nextDl.state === 'grace_72h' && prev.status === 'Studying'
+                              ? 'Applied - Payment Pending'
+                              : prev.status,
+                        paymentStatus:
+                          nextDl.over72h && (prev.status === 'Studying' || prev.status === 'Applied - Payment Pending')
+                            ? 'Unpaid'
+                            : nextDl.state === 'grace_72h' && prev.status === 'Studying'
+                              ? 'Pending'
+                              : prev.paymentStatus,
+                      }));
                     }
                   }}
                   tabIndex={-1}
@@ -1412,12 +1530,19 @@ export function ExtractCircularView({
                   type="button"
                   onClick={() => openDatePicker(endDatePickerRef)}
                   title="Pick deadline date & time (BST)"
-                  className="absolute right-2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-teal-700"
+                  className={`absolute right-2 rounded p-1 hover:bg-slate-100 ${
+                    deadlineCheck.expired ? 'text-red-700 hover:bg-red-100' : 'text-slate-400 hover:text-teal-700'
+                  }`}
                 >
                   <Calendar className="h-3.5 w-3.5" />
                 </button>
               </div>
-              {endDateNeedsCheck ? (
+              {deadlineCheck.expired ? (
+                <p className="mt-1.5 flex items-start gap-1 text-[11px] font-medium leading-snug text-red-700">
+                  <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+                  <span>{deadlineCheck.summary}</span>
+                </p>
+              ) : endDateNeedsCheck ? (
                 <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-800">
                   <AlertCircle className="h-3 w-3 shrink-0" />
                   Verify deadline date &amp; time in the PDF preview
@@ -1552,7 +1677,7 @@ export function ExtractCircularView({
                       ...prev,
                       status: nextStatus,
                       paymentStatus:
-                        nextStatus === 'Studying'
+                        nextStatus === 'Studying' || nextStatus === 'Past Deadline - Needs Setup' || nextStatus === 'Expired'
                           ? 'Unpaid'
                           : nextStatus === 'Applied - Payment Pending'
                             ? 'Pending'
@@ -1564,11 +1689,17 @@ export function ExtractCircularView({
                   }}
                   className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                 >
-                  {APPLICATION_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
+                  {APPLICATION_STATUSES.map((s) => {
+                    const blockedStudying = s === 'Studying' && deadlineCheck.expired;
+                    const blockedUnpaid = s === 'Applied - Payment Pending' && deadlineCheck.over72h;
+                    return (
+                      <option key={s} value={s} disabled={blockedStudying || blockedUnpaid}>
+                        {s}
+                        {blockedStudying ? ' (blocked — deadline passed)' : ''}
+                        {blockedUnpaid ? ' (blocked — 72h payment passed)' : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
 
@@ -1580,27 +1711,35 @@ export function ExtractCircularView({
                 </p>
               ) : draft.status !== 'Expired' ? (
                 <>
-                  <label className="block sm:col-span-2">
-                    <span className="mb-1 block text-xs font-medium text-slate-700">
-                      Payment Status
-                    </span>
-                    <select
-                      value={draft.paymentStatus}
-                      onChange={(e) =>
-                        updateDraft({
-                          ...draft,
-                          paymentStatus: e.target.value as PaymentStatus,
-                        })
-                      }
-                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-                    >
-                      {PAYMENT_STATUSES.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  {draft.status === 'Past Deadline - Needs Setup' && (
+                    <p className="sm:col-span-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs leading-relaxed text-rose-950">
+                      Saved in the separate <strong>Needs Setup</strong> tracking section until you upload your Applicant Copy, enter User ID, and set Password. <strong>Setting a Password / Key automatically marks this job as Paid &amp; Confirmed.</strong>
+                    </p>
+                  )}
+
+                  {draft.status !== 'Past Deadline - Needs Setup' && (
+                    <label className="block sm:col-span-2">
+                      <span className="mb-1 block text-xs font-medium text-slate-700">
+                        Payment Status
+                      </span>
+                      <select
+                        value={draft.paymentStatus}
+                        onChange={(e) =>
+                          updateDraft({
+                            ...draft,
+                            paymentStatus: e.target.value as PaymentStatus,
+                          })
+                        }
+                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                      >
+                        {PAYMENT_STATUSES.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
 
                   <label className="block">
                     <span className="mb-1 block text-xs font-medium text-slate-700">
@@ -1616,17 +1755,20 @@ export function ExtractCircularView({
                   </label>
 
                   {(() => {
+                    const isNeedsSetup = draft.status === 'Past Deadline - Needs Setup';
                     const paidDraft = isPaidOrBeyondStage(draft.status, draft.paymentStatus);
                     const normPwd = normalizePasswordValue(draft.password);
                     const missingPwd = paidDraft && !normPwd;
-                    const earlyPwd = !paidDraft && Boolean(normPwd);
-                    const lockPwd = !paidDraft && !draft.password.trim();
+                    const earlyPwd = !paidDraft && !isNeedsSetup && Boolean(normPwd);
+                    const lockPwd = !paidDraft && !isNeedsSetup && !draft.password.trim();
                     return (
                       <label className="block">
                         <span className="mb-1 block text-xs font-medium text-slate-700">
-                          {paidDraft
-                            ? 'Password / Key * (required for Paid)'
-                            : 'Password / Key (after payment only)'}
+                          {isNeedsSetup
+                            ? 'Password / Key (marks Paid if set)'
+                            : paidDraft
+                              ? 'Password / Key * (required for Paid)'
+                              : 'Password / Key (after payment only)'}
                         </span>
                         <input
                           type="text"
@@ -1635,9 +1777,11 @@ export function ExtractCircularView({
                           required={paidDraft}
                           onChange={(e) => updateDraft({ ...draft, password: e.target.value })}
                           placeholder={
-                            paidDraft
-                              ? 'Enter post-payment password'
-                              : 'Issued only after payment'
+                            isNeedsSetup
+                              ? 'Optional — enter if already paid'
+                              : paidDraft
+                                ? 'Enter post-payment password'
+                                : 'Issued only after payment'
                           }
                           className={`w-full rounded-md border px-3 py-2 font-mono text-xs focus:outline-none focus:ring-2 ${
                             lockPwd
@@ -1647,7 +1791,12 @@ export function ExtractCircularView({
                                 : 'border-slate-300 bg-white text-slate-900 focus:border-teal-700 focus:ring-teal-700/15'
                           }`}
                         />
-                        {!paidDraft && !earlyPwd && (
+                        {isNeedsSetup && normPwd && (
+                          <span className="mt-1 block text-[11px] font-medium text-emerald-700">
+                            Will save as Paid &amp; Confirmed.
+                          </span>
+                        )}
+                        {!paidDraft && !isNeedsSetup && !earlyPwd && (
                           <span className="mt-1 block text-[11px] text-slate-500">
                             Unlocks once status/payment is Paid.
                           </span>
