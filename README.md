@@ -5,7 +5,8 @@ JobVault is a personal job-application tracker built mainly for Bangladesh gover
 ## Features
 
 - **Google sign-in** (Firebase Auth) with Google Sheets and Drive access.
-- **Extract Circular** — upload a PDF/image, paste a PDF URL, or paste text; Gemini AI extracts the organization, posts, grade, salary, vacancies, dates, qualifications, fees, and more.
+- **Extract Circular** — upload a PDF/image, paste a PDF URL, or paste text; AI (Gemini or Groq) extracts the organization, posts, grade, salary, vacancies, dates, qualifications, fees, and more.
+- **AI settings** (account menu, top right) — choose Gemini or Groq, pick a model, and add your own API key. Saved in the browser. Extraction only works after this is set up; clicking Extract without it opens AI settings.
 - **Applications Ledger** — track applications, payment status, deadlines, and admit cards. Data is stored in your own Google Sheet.
 - **Applicant Copy / Admit Card upload** — AI reads User ID, payment status, fee deadline, and SMS payment instructions.
 - **Autofill Profile & Extension Studio** — build and download a personal Chrome extension that autofills application forms.
@@ -21,7 +22,7 @@ JobVault is a personal job-application tracker built mainly for Bangladesh gover
 ## Prerequisites
 
 - [Node.js](https://nodejs.org/) 20 or newer (npm included)
-- A [Gemini API key](https://aistudio.google.com/apikey)
+- Each user needs their own [Gemini](https://aistudio.google.com/apikey) or [Groq](https://console.groq.com/keys) API key, added in the app under **AI settings**
 - A Firebase project with **Google** sign-in enabled (config is in `firebase-applet-config.json`)
 
 ## Running Locally
@@ -47,10 +48,7 @@ JobVault is a personal job-application tracker built mainly for Bangladesh gover
    Then edit `.env`:
 
    ```env
-   GEMINI_API_KEY="your_real_gemini_api_key"
    APP_URL="http://localhost:3000"
-   # Optional: override the Gemini model (default: gemini-helium, with fallbacks)
-   # GEMINI_MODEL="gemini-3.5-flash-lite"
    # Optional: change the port (default: 3000)
    # PORT=3000
    ```
@@ -92,7 +90,7 @@ The server then serves `dist/` and the API on `http://localhost:3000`.
 
 1. Push the project to GitHub.
 2. In Render, create a **Blueprint** (or Web Service) from the repository.
-3. Set the `GEMINI_API_KEY` environment variable in the dashboard.
+3. No AI key is needed on the server; users add their own in **AI settings**.
 4. Add your Render domain to Firebase **Authorized domains**.
 
 Health check endpoint: `GET /api/health`.
@@ -105,7 +103,7 @@ All endpoints except `/api/health` require `Authorization: Bearer <Google access
 | ------ | ------------------------------ | ----------------------------------------------- |
 | GET    | `/api/health`                  | Health check                                    |
 | POST   | `/api/preview-circular`        | Safe server-side proxy to preview a PDF URL     |
-| POST   | `/api/extract-circular`        | Extract circular data with Gemini               |
+| POST   | `/api/extract-circular`        | Extract circular data with Gemini or Groq       |
 | POST   | `/api/extract-applicant-copy`  | Read an Applicant Copy or Admit Card            |
 
 Limits: uploaded/linked files up to 14 MB (PDF, PNG, JPG, WEBP).
@@ -126,8 +124,9 @@ personal-job-vault/
 
 ## Troubleshooting
 
-- **"Gemini API key is not configured"** — set `GEMINI_API_KEY` in `.env` and restart.
-- **Quota / 429 errors** — free Gemini limits were hit; wait a minute or set a different `GEMINI_MODEL`.
+- **"Set up AI first"** — open **AI settings** from the account menu (top right) and add your Gemini or Groq API key.
+- **Quota / 429 errors** — free AI limits were hit; wait a minute or pick another model / provider in **AI settings**.
+- **Groq can't read a PDF** — Groq gets the first 3 PDF pages as images, so use the vision model `qwen/qwen3.8-27b`. For long or dense scanned circulars, Gemini is more reliable.
 - **Google sign-in popup blocked or unauthorized domain** — allow popups and add your domain in Firebase Authorized domains.
 - **PDF URL can't be fetched** — the portal may block servers or need login; download the PDF and use **Upload PDF** instead.
 - **Install peer-dependency errors** — use `npm install --legacy-peer-deps`.

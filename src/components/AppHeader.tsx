@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Bot,
   ChevronDown,
   Download,
   ExternalLink,
@@ -26,6 +27,7 @@ interface AppHeaderProps {
   syncing: boolean;
   onSyncSheet: () => void;
   onSwitchSheet: () => void;
+  onOpenAiSettings: () => void;
   onSignOut: () => void;
 }
 
@@ -67,6 +69,7 @@ export function AppHeader({
   syncing,
   onSyncSheet,
   onSwitchSheet,
+  onOpenAiSettings,
   onSignOut,
 }: AppHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -279,6 +282,21 @@ export function AppHeader({
                     </button>
                   </div>
                 )}
+
+                <div className="border-t border-slate-100 py-1.5">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenAiSettings();
+                    }}
+                    className="flex w-full items-center gap-3 px-4 py-2.5 text-[13px] font-semibold text-slate-700 transition-colors hover:bg-violet-50/70 hover:text-violet-800 [&>svg]:box-content [&>svg]:rounded-lg [&>svg]:bg-slate-100 [&>svg]:p-1.5 hover:[&>svg]:bg-violet-100"
+                  >
+                    <Bot className="h-3.5 w-3.5 text-slate-400" />
+                    AI settings (model &amp; API key)
+                  </button>
+                </div>
 
                 <div className="border-t border-slate-100 py-1.5">
                   <button

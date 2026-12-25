@@ -24,11 +24,15 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/webp',
 ]);
 
-// Shared Gemini client (server-side only)
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+// Used when the request does not name a model (or the chosen one is out of quota)
+const DEFAULT_AI_MODELS = {
+  gemini: ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+  groq: ['qwen/qwen3.8-27b'],
+};
+// Groq vision: max 3 images and 4 MB of base64 per request
+const GROQ_MAX_PAGES = 3;
+const GROQ_MAX_IMAGE_BASE64 = 3_900_000;
+const GROQ_PAGE_LONG_SIDE_PX = 2000;
 
 // Brief in-memory token verification cache (avoids repeated round-trips within 60s)
 const verifiedTokens = new Map<string, number>();
@@ -254,7 +258,8 @@ async function fetchCircularFileFromUrl(initialUrl: string): Promise<CachedCircu
       recentPdfCache.set(key, { value, expiresAt: Date.now() + PDF_CACHE_TTL_MS });
       return value;
     } catch (e: any) {
-      if (e && typeof e === 'object') e.isSource = true; // already a user-friendly message
+      // already a user-friendly message
+      if (e && typeof e === 'object') e.friendly = { status: 400, code: 'SOURCE', title: 'Could not get the PDF from that link' };
       throw e;
     } finally {
       inFlightPdfFetches.delete(key);
@@ -266,40 +271,42 @@ async function fetchCircularFileFromUrl(initialUrl: string): Promise<CachedCircu
 }
 
 /**
- * Turns any Gemini / download / parsing failure into one clear JSON body:
+ * Turns any AI / download / parsing failure into one clear JSON body:
  * { error: <what happened + what to do>, title: <short heading>, code: <machine code> }.
  * Raw provider errors are only logged, never shown to the user.
  */
 function sendApiError(res: Response, err: any, fallbackMessage: string) {
   const raw = String(err?.message || '');
-  const low = raw.toLowerCase();
+  // @google/genai keeps the real reason (e.g. "API key not valid") in `body`, not `message`
+  const low = `${raw} ${typeof err?.body === 'string' ? err.body : ''}`.toLowerCase();
   const st = Number(err?.status) || 0;
+  const ai = err?.provider || 'The AI';
   let status = 500;
   let code = 'UNKNOWN';
   let title = 'Something went wrong';
   let error = fallbackMessage;
 
-  if (err?.isSource) {
-    [status, code, title] = [400, 'SOURCE', 'Could not get the PDF from that link'];
+  if (err?.friendly) {
+    ({ status, code, title } = err.friendly);
     error = raw || fallbackMessage;
-  } else if (st === 429 || /quota|rate.?limit|resource_exhausted|too many requests/.test(low)) {
-    [status, code, title] = [429, 'AI_QUOTA', 'Gemini limit reached'];
-    error = 'The free Gemini quota is used up on all available models. Wait 1-2 minutes and click Extract again, or fill the details in manually.';
-  } else if (st === 403 || /permission|api key not valid|api_key_invalid|billing|unauthenticated/.test(low) || (st === 401 && /key|credential/.test(low))) {
-    [status, code, title] = [403, 'AI_KEY', 'Gemini API key problem'];
-    error = 'Gemini rejected the API key (invalid, expired, restricted, or billing is disabled). Check GEMINI_API_KEY in your .env file and restart the server.';
+  } else if (st === 429 || st === 413 || /quota|rate.?limit|resource_exhausted|too many requests|tokens per minute/.test(low)) {
+    [status, code, title] = [429, 'AI_QUOTA', `${ai} limit reached`];
+    error = `The ${ai} quota or rate limit was hit on every model tried. Wait 1-2 minutes and try again, or pick another model / provider in AI settings (account menu, top right) (free Groq allows only ~8,000 tokens per minute, which big circulars can exceed).`;
+  } else if (st === 403 || /permission|api key not valid|api_key_invalid|invalid api key|billing|unauthenticated/.test(low) || (st === 401 && /key|credential/.test(low))) {
+    [status, code, title] = [403, 'AI_KEY', `${ai} API key problem`];
+    error = `${ai} rejected the API key (invalid, expired, restricted, or billing is disabled). Update it in AI settings (account menu, top right).`;
   } else if (st === 503 || /overloaded|unavailable|high demand/.test(low)) {
-    [status, code, title] = [503, 'AI_BUSY', 'Gemini is busy'];
-    error = 'Gemini is overloaded right now. Please try again in a minute.';
-  } else if (st === 404 || /model.*not found|not found.*model/.test(low)) {
-    [status, code, title] = [502, 'AI_MODEL', 'Gemini model unavailable'];
-    error = 'None of the configured Gemini models are available. Check GEMINI_MODEL in your .env file.';
+    [status, code, title] = [503, 'AI_BUSY', `${ai} is busy`];
+    error = `${ai} is overloaded right now. Please try again in a minute.`;
+  } else if (st === 404 || /model.*not found|not found.*model|does not exist|decommissioned|(image|vision).*not supported|not support.*image/.test(low)) {
+    [status, code, title] = [502, 'AI_MODEL', `${ai} model unavailable`];
+    error = `The selected ${ai} model is unavailable or cannot read this kind of input. Pick another model in AI settings (account menu, top right) (for PDFs and images on Groq, use a vision model such as qwen/qwen3.8-27b).`;
   } else if (/safety|blocked|prohibited|recitation/.test(low)) {
     [status, code, title] = [422, 'AI_BLOCKED', 'Document was blocked'];
-    error = 'Gemini refused to read this document. Try a clearer copy or paste the circular text instead.';
+    error = `${ai} refused to read this document. Try a clearer copy or paste the circular text instead.`;
   } else if (st === 400 || /invalid argument|unsupported|too many pages|exceeds|payload|request entity/.test(low)) {
     [status, code, title] = [422, 'AI_BAD_FILE', 'File could not be processed'];
-    error = 'Gemini could not process this file (it may be corrupted, password-protected, or too large). Try another copy, or paste the text.';
+    error = `${ai} could not process this file (it may be corrupted, password-protected, or too large). Try another copy, or paste the text.`;
   } else if (/timeout|timed out|etimedout|deadline|aborted|econnreset|fetch failed|enotfound|econnrefused/.test(low)) {
     [status, code, title] = [504, 'TIMEOUT', 'Request timed out'];
     error = 'The connection timed out before the task finished. Check your internet and try again.';
@@ -737,6 +744,157 @@ function normalizeExtractedResult(raw: any, fallbackUrl: string) {
   };
 }
 
+/**
+ * Runs one structured extraction with the user's own AI settings
+ * (`settings` = { provider: 'gemini' | 'groq', model, apiKey }; the key is required, a blank model uses the default)
+ * and returns the parsed JSON object. Thrown errors carry `provider` for sendApiError.
+ */
+async function runAi(
+  settings: any,
+  task: {
+    system: string;
+    prompt: string;
+    schema: object;
+    file?: { mimeType: string; base64: string };
+    rawText?: string;
+    deepThinking?: boolean;
+  }
+): Promise<any> {
+  const provider: 'gemini' | 'groq' = settings?.provider === 'groq' ? 'groq' : 'gemini';
+  const label = provider === 'groq' ? 'Groq' : 'Gemini';
+  try {
+    const apiKey = String(settings?.apiKey || '').trim();
+    if (!apiKey) {
+      throw Object.assign(
+        new Error(`AI is not set up yet. Open AI settings (account menu), choose a provider and add your ${label} API key.`),
+        { friendly: { status: 400, code: 'AI_SETUP', title: 'Set up AI first' } }
+      );
+    }
+    const models = Array.from(
+      new Set([String(settings?.model || '').trim() || DEFAULT_AI_MODELS[provider][0], ...DEFAULT_AI_MODELS[provider]])
+    );
+    const promptText = task.rawText ? `${task.prompt}\n\nCircular text:\n${task.rawText}` : task.prompt;
+
+    // Groq cannot read PDFs, so PDF pages are rendered to JPEG for its vision model
+    let groqImages: Array<{ mimeType: string; base64: string }> = [];
+    if (provider === 'groq' && task.file) {
+      groqImages = [task.file];
+      if (task.file.mimeType === 'application/pdf') {
+        const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        // pdfjs requires forward slashes with a trailing "/", even on Windows
+        const pdfjsDir = path.resolve(__dirname, 'node_modules', 'pdfjs-dist').replace(/\\/g, '/');
+        const doc = await pdfjs.getDocument({
+          data: new Uint8Array(Buffer.from(task.file.base64, 'base64')),
+          cMapUrl: `${pdfjsDir}/cmaps/`,
+          cMapPacked: true,
+          standardFontDataUrl: `${pdfjsDir}/standard_fonts/`,
+        }).promise;
+        groqImages = [];
+        for (let n = 1; n <= Math.min(doc.numPages, GROQ_MAX_PAGES); n++) {
+          const page = await doc.getPage(n);
+          const unit = page.getViewport({ scale: 1 });
+          const viewport = page.getViewport({ scale: GROQ_PAGE_LONG_SIDE_PX / Math.max(unit.width, unit.height) });
+          const { canvas, context } = (doc as any).canvasFactory.create(viewport.width, viewport.height);
+          await page.render({ canvasContext: context, viewport, canvas } as any).promise;
+          groqImages.push({ mimeType: 'image/jpeg', base64: canvas.toBuffer('image/jpeg', 80).toString('base64') });
+        }
+        if (doc.numPages > GROQ_MAX_PAGES) {
+          console.warn(`[ai] Groq reads only the first ${GROQ_MAX_PAGES} of ${doc.numPages} pages`);
+        }
+        await doc.destroy();
+      }
+      if (groqImages.reduce((sum, img) => sum + img.base64.length, 0) > GROQ_MAX_IMAGE_BASE64) {
+        throw Object.assign(
+          new Error('Groq accepts at most about 3 MB of images per request. Upload a smaller image, paste the circular text, or switch to Gemini in AI settings (account menu, top right).'),
+          { friendly: { status: 413, code: 'AI_BAD_FILE', title: 'File too large for Groq' } }
+        );
+      }
+    }
+
+    let outputText = '';
+    for (const model of models) {
+      const startedAt = Date.now();
+      try {
+        console.log(`[ai] trying ${label} ${model}...`);
+        if (provider === 'gemini') {
+          const input: any[] = task.file
+            ? [{ type: task.file.mimeType === 'application/pdf' ? 'document' : 'image', mime_type: task.file.mimeType, data: task.file.base64 }]
+            : [];
+          input.push({ type: 'text', text: promptText });
+          const interaction: any = await new GoogleGenAI({
+            apiKey,
+            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          }).interactions.create({
+            model,
+            input,
+            system_instruction: task.system,
+            response_format: { type: 'text', mime_type: 'application/json', schema: task.schema },
+            generation_config: {
+              thinking_level: task.deepThinking && /helium|hydrogen/.test(model) ? 'high' : 'medium',
+            },
+            store: false,
+          });
+          outputText = interaction?.output_text || '';
+        } else {
+          const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(180_000),
+            body: JSON.stringify({
+              model,
+              temperature: 0.1,
+              response_format: { type: 'json_object' },
+              messages: [
+                {
+                  role: 'system',
+                  content: `${task.system}\n\nReply with ONE JSON object only, matching this JSON Schema:\n${JSON.stringify(task.schema)}`,
+                },
+                {
+                  role: 'user',
+                  content: groqImages.length
+                    ? [
+                        ...groqImages.map((img) => ({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.base64}` } })),
+                        { type: 'text', text: promptText },
+                      ]
+                    : promptText,
+                },
+              ],
+            }),
+          });
+          const groqJson: any = await groqRes.json().catch(() => ({}));
+          if (!groqRes.ok) {
+            throw Object.assign(new Error(groqJson?.error?.message || `Groq returned status ${groqRes.status}`), { status: groqRes.status });
+          }
+          outputText = groqJson?.choices?.[0]?.message?.content || '';
+        }
+        console.log(`[ai] ${label} ${model} done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
+        break;
+      } catch (modelErr: any) {
+        console.warn(`[ai] ${label} ${model} failed after ${((Date.now() - startedAt) / 1000).toFixed(1)}s: ${modelErr?.status || ''} ${String(modelErr?.message || '').slice(0, 160)}`);
+        const status = Number(modelErr?.status) || 0;
+        const retryable =
+          [429, 503, 404].includes(status) ||
+          /quota|rate limit|resource_exhausted|overloaded|not found|does not exist/.test(String(modelErr?.message || '').toLowerCase());
+        if (!retryable || model === models[models.length - 1]) throw modelErr;
+      }
+    }
+
+    const unfenced = outputText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    for (const candidate of [unfenced, unfenced.match(/\{[\s\S]*\}/)?.[0]]) {
+      try {
+        if (candidate) return JSON.parse(candidate);
+      } catch {}
+    }
+    throw Object.assign(
+      new Error(`${label} returned an empty or unreadable answer. Retry, try a clearer copy, or pick another model in AI settings (account menu, top right).`),
+      { friendly: { status: 502, code: 'AI_EMPTY', title: 'Nothing could be read' } }
+    );
+  } catch (err: any) {
+    if (err && typeof err === 'object' && !err.friendly) err.provider = label;
+    throw err;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
@@ -784,13 +942,8 @@ async function startServer() {
   });
 
   app.post('/api/extract-circular', verifyBearerToken, async (req: Request, res: Response) => {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({ error: 'Gemini API key is not configured. Add GEMINI_API_KEY to your .env file and restart the server.', title: 'Gemini API key missing', code: 'AI_KEY' });
-      return;
-    }
-
     try {
-      const { pdfBase64, mimeType, pdfUrl, rawText, sourceUrl } = req.body ?? {};
+      const { pdfBase64, mimeType, pdfUrl, rawText, sourceUrl, ai } = req.body ?? {};
       const cleanedSourceUrl = typeof sourceUrl === 'string' && /^https?:\/\//i.test(sourceUrl.trim()) ? sourceUrl.trim() : '';
 
       const systemInstruction = `You are a high-precision OCR and structured data extraction specialist for Bangladesh government (Teletalk, PSC, Ministries, Directorates, Armed Forces, Banks) and private recruitment circulars (Bangla & English, including multi-column scanned PDFs).
@@ -839,7 +992,8 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
         'Double-check startDate and endDate INCLUDING exact 24-hour BST time ("YYYY-MM-DD HH:mm", e.g. রাত ৮:০০ -> 20:00, বিকাল ৫:০০ -> 17:00, সকাল ১০:০০ -> 10:00) from the online application schedule only (never age cutoff date, publication/memo date, or +72-hour fee window), and put the separate +72h fee deadline (date & time), SMS instructions, and admit card notes into admitCardHint. ' +
         'List EVERY single advertised post (serial 1 through N) in additionalPosts in ascending serialNo order without skipping a single row.';
 
-      const inputParts: any[] = [];
+      let file: { mimeType: string; base64: string } | undefined;
+      let circularText = '';
       let fallbackUrl = cleanedSourceUrl;
 
       if (typeof pdfBase64 === 'string' && pdfBase64.trim().length > 0) {
@@ -856,26 +1010,13 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
           return;
         }
 
-        inputParts.push({
-          type: effectiveMime === 'application/pdf' ? 'document' : 'image',
-          mime_type: effectiveMime,
-          data: strippedBase64,
-        });
-        inputParts.push({ type: 'text', text: instructionPrompt });
+        file = { mimeType: effectiveMime, base64: strippedBase64 };
       } else if (typeof pdfUrl === 'string' && pdfUrl.trim().length > 0) {
         const fetched = await fetchCircularFileFromUrl(pdfUrl.trim());
         fallbackUrl = cleanedSourceUrl || fetched.finalUrl;
-        inputParts.push({
-          type: fetched.mimeType === 'application/pdf' ? 'document' : 'image',
-          mime_type: fetched.mimeType,
-          data: fetched.base64,
-        });
-        inputParts.push({ type: 'text', text: instructionPrompt });
+        file = { mimeType: fetched.mimeType, base64: fetched.base64 };
       } else if (typeof rawText === 'string' && rawText.trim().length >= 20) {
-        inputParts.push({
-          type: 'text',
-          text: `${instructionPrompt}\n\nCircular text:\n${rawText.trim().slice(0, 60000)}`,
-        });
+        circularText = rawText.trim().slice(0, 60000);
       } else {
         res.status(400).json({
           error: 'Upload a circular PDF/image, paste a PDF URL, or paste circular text (at least 20 characters).',
@@ -883,86 +1024,14 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
         return;
       }
 
-      const primaryModel = (process.env.GEMINI_MODEL || process.env.MODEL || '').trim() || 'gemini-helium';
-      const fallbackModels = Array.from(
-        new Set([primaryModel, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'])
-      );
-
-      let interaction: any = null;
-      let lastErr: any = null;
-
-      for (const candidateModel of fallbackModels) {
-        const startedAt = Date.now();
-        try {
-          const thinkingLevel =
-            candidateModel === 'gemini-helium' || candidateModel === 'gemini-4-hydrogen'
-              ? 'high'
-              : 'medium';
-          console.log(`[extract] trying ${candidateModel} (thinking: ${thinkingLevel})...`);
-          interaction = await ai.interactions.create({
-            model: candidateModel,
-            input: inputParts,
-            system_instruction: systemInstruction,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: CIRCULAR_SCHEMA,
-            },
-            generation_config: {
-              thinking_level: thinkingLevel,
-            },
-            store: false,
-          });
-          console.log(`[extract] ${candidateModel} done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
-          lastErr = null;
-          break;
-        } catch (modelErr: any) {
-          console.warn(`[extract] ${candidateModel} failed after ${((Date.now() - startedAt) / 1000).toFixed(1)}s: ${modelErr?.status || ''} ${String(modelErr?.message || '').slice(0, 160)}`);
-          lastErr = modelErr;
-          const status = Number(modelErr?.status) || 0;
-          const errMsg = String(modelErr?.message || '').toLowerCase();
-          const isRetryableQuota =
-            status === 429 ||
-            status === 503 ||
-            status === 404 ||
-            errMsg.includes('quota') ||
-            errMsg.includes('rate limit') ||
-            errMsg.includes('resource_exhausted') ||
-            errMsg.includes('overloaded') ||
-            errMsg.includes('not found');
-          if (!isRetryableQuota || candidateModel === fallbackModels[fallbackModels.length - 1]) {
-            throw modelErr;
-          }
-          // Continue to next free fallback model
-        }
-      }
-
-      if (!interaction && lastErr) {
-        throw lastErr;
-      }
-
-      const outputText = interaction?.output_text?.trim();
-      if (!outputText) {
-        res.status(502).json({ error: 'Could not extract fields from that circular. Please try another copy or paste the text.', title: 'Nothing could be read', code: 'AI_EMPTY' });
-        return;
-      }
-
-      const unfenced = outputText
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-
-      let parsed: any;
-      try {
-        parsed = JSON.parse(unfenced);
-      } catch {
-        const jsonMatch = unfenced.match(/\{[\s\S]*\}/);
-        if (!jsonMatch) {
-          res.status(502).json({ error: 'The extractor returned an unreadable response. Please retry.', title: 'Nothing could be read', code: 'AI_EMPTY' });
-          return;
-        }
-        parsed = JSON.parse(jsonMatch[0]);
-      }
+      const parsed = await runAi(ai, {
+        system: systemInstruction,
+        prompt: instructionPrompt,
+        schema: CIRCULAR_SCHEMA,
+        file,
+        rawText: circularText,
+        deepThinking: true,
+      });
 
       const normalized = normalizeExtractedResult(parsed, fallbackUrl);
       res.json({ extracted: normalized });
@@ -1085,11 +1154,6 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
   }
 
   app.post('/api/extract-applicant-copy', verifyBearerToken, async (req: Request, res: Response) => {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({ error: 'Gemini API key is not configured. Add GEMINI_API_KEY to your .env file and restart the server.', title: 'Gemini API key missing', code: 'AI_KEY' });
-      return;
-    }
-
     try {
       const { pdfBase64, mimeType } = req.body ?? {};
       if (typeof pdfBase64 !== 'string' || !pdfBase64.trim()) {
@@ -1118,83 +1182,12 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
         'the payment badge ([UNPAID] vs [PAID] vs Admit Card), the time printed after "pay the application fee within" as feeDeadline (this is the END of the 72-hour payment window, never the apply time), ' +
         'any explicitly printed application submission time as appliedAt (leave empty otherwise), and the SMS payment instruction. Convert Bangla digits (০-৯) to ASCII (0-9). Leave absent fields empty.';
 
-      const inputParts: any[] = [
-        {
-          type: effectiveMime === 'application/pdf' ? 'document' : 'image',
-          mime_type: effectiveMime,
-          data: strippedBase64,
-        },
-        {
-          type: 'text',
-          text: 'Read this Applicant Copy or Admit Card carefully and extract documentType, organization, postName, postNameEnglish, postNameBangla, circularRef, userId, paymentStatus, appliedAt, feeDeadline, paymentInstruction, examDateHint, and applicantName.',
-        },
-      ];
-
-      const primaryModel = (process.env.GEMINI_MODEL || process.env.MODEL || '').trim() || 'gemini-helium';
-      const fallbackModels = Array.from(
-        new Set([primaryModel, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'])
-      );
-
-      let interaction: any = null;
-      let lastErr: any = null;
-
-      for (const candidateModel of fallbackModels) {
-        try {
-          interaction = await ai.interactions.create({
-            model: candidateModel,
-            input: inputParts,
-            system_instruction: systemInstruction,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: APPLICANT_COPY_SCHEMA,
-            },
-            generation_config: {
-              thinking_level: 'medium',
-            },
-            store: false,
-          });
-          lastErr = null;
-          break;
-        } catch (modelErr: any) {
-          lastErr = modelErr;
-          const status = Number(modelErr?.status) || 0;
-          const errMsg = String(modelErr?.message || '').toLowerCase();
-          const retryable =
-            status === 429 ||
-            status === 503 ||
-            status === 404 ||
-            errMsg.includes('quota') ||
-            errMsg.includes('rate limit') ||
-            errMsg.includes('resource_exhausted') ||
-            errMsg.includes('overloaded') ||
-            errMsg.includes('not found');
-          if (!retryable || candidateModel === fallbackModels[fallbackModels.length - 1]) {
-            throw modelErr;
-          }
-        }
-      }
-
-      if (!interaction && lastErr) throw lastErr;
-
-      const outputText = interaction?.output_text?.trim();
-      if (!outputText) {
-        res.status(502).json({ error: 'Could not read details from that document. You can still select the job manually.', title: 'Nothing could be read', code: 'AI_EMPTY' });
-        return;
-      }
-
-      const unfenced = outputText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-      let parsed: any;
-      try {
-        parsed = JSON.parse(unfenced);
-      } catch {
-        const jsonMatch = unfenced.match(/\{[\s\S]*\}/);
-        if (!jsonMatch) {
-          res.status(502).json({ error: 'The document reader returned an unreadable response. Please retry.', title: 'Nothing could be read', code: 'AI_EMPTY' });
-          return;
-        }
-        parsed = JSON.parse(jsonMatch[0]);
-      }
+      const parsed = await runAi(req.body?.ai, {
+        system: systemInstruction,
+        prompt: 'Read this Applicant Copy or Admit Card carefully and extract documentType, organization, postName, postNameEnglish, postNameBangla, circularRef, userId, paymentStatus, appliedAt, feeDeadline, paymentInstruction, examDateHint, and applicantName.',
+        schema: APPLICANT_COPY_SCHEMA,
+        file: { mimeType: effectiveMime, base64: strippedBase64 },
+      });
 
       const docType = ['applicant_unpaid', 'applicant_paid', 'admit_card'].includes(parsed?.documentType)
         ? parsed.documentType

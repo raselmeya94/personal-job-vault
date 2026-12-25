@@ -37,6 +37,7 @@ import {
 } from '../lib/deadlines';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
 import { notify, notifyError } from '../lib/notify';
+import { aiSettings } from '../lib/aiSettings';
 
 export type ExtractInputMode = 'upload' | 'url' | 'text';
 
@@ -121,6 +122,7 @@ interface ExtractCircularViewProps {
   onRequestSaveBatch: (records: JobRecord[], sourcePostIndices: number[]) => void;
   onViewLedger: () => void;
   onAuthExpired: () => void;
+  onNeedAiSettings: () => void;
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -171,6 +173,7 @@ export function ExtractCircularView({
   onRequestSaveBatch,
   onViewLedger,
   onAuthExpired,
+  onNeedAiSettings,
 }: ExtractCircularViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const startDatePickerRef = useRef<HTMLInputElement | null>(null);
@@ -430,6 +433,12 @@ export function ExtractCircularView({
 
   const handleExtract = async () => {
     setError(null);
+    const ai = aiSettings();
+    if (!ai[ai.provider].apiKey) {
+      notify('warning', 'Set up AI first', 'Choose a provider and add your API key, then click Extract again.');
+      onNeedAiSettings();
+      return;
+    }
     let body: Record<string, string> = {};
 
     const controller = new AbortController();
@@ -502,7 +511,7 @@ export function ExtractCircularView({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, ai: { provider: ai.provider, ...ai[ai.provider] } }),
         signal: controller.signal,
       });
 
@@ -608,6 +617,7 @@ export function ExtractCircularView({
       }
       setError(err?.message || 'Failed to extract circular details.');
       notifyError(err, 'Extraction failed', 'Failed to extract circular details.');
+      if (err?.code === 'AI_SETUP' || err?.code === 'AI_KEY') onNeedAiSettings();
     } finally {
       abortControllerRef.current = null;
       setExtracting(false);

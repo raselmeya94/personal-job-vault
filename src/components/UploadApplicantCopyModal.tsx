@@ -36,6 +36,7 @@ import {
   sanitizeDriveFolderName,
 } from '../lib/googleDrive';
 import { notify, notifyError } from '../lib/notify';
+import { aiSettings } from '../lib/aiSettings';
 
 export interface ApplicantCopySubmission {
   job: JobRecord;
@@ -63,6 +64,7 @@ interface UploadApplicantCopyModalProps {
   busy: boolean;
   onClose: () => void;
   onAuthExpired: () => void;
+  onNeedAiSettings: () => void;
   onSubmit: (submission: ApplicantCopySubmission) => void;
 }
 
@@ -302,6 +304,7 @@ export function UploadApplicantCopyModal({
   busy,
   onClose,
   onAuthExpired,
+  onNeedAiSettings,
   onSubmit,
 }: UploadApplicantCopyModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -491,6 +494,14 @@ export function UploadApplicantCopyModal({
       return;
     }
 
+    const ai = aiSettings();
+    if (!ai[ai.provider].apiKey) {
+      setError('AI is not set up, so the document was not read automatically. Set up AI and re-select the file, or pick the job below manually.');
+      notify('warning', 'Set up AI first', 'Choose a provider and add your API key to read documents automatically.');
+      onNeedAiSettings();
+      return;
+    }
+
     setReading(true);
     try {
       const base64 = await readFileAsBase64(file);
@@ -503,6 +514,7 @@ export function UploadApplicantCopyModal({
         body: JSON.stringify({
           pdfBase64: base64,
           mimeType: file.type || 'application/pdf',
+          ai: { provider: ai.provider, ...ai[ai.provider] },
         }),
       });
 
@@ -599,6 +611,7 @@ export function UploadApplicantCopyModal({
         'Could not read the document',
         'You can still pick the job below and upload it to Google Drive.'
       );
+      if (err?.code === 'AI_SETUP' || err?.code === 'AI_KEY') onNeedAiSettings();
     } finally {
       setReading(false);
     }

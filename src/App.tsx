@@ -57,6 +57,7 @@ import {
   type ApplicantCopySubmission,
 } from './components/UploadApplicantCopyModal';
 import { ConfirmModal } from './components/ConfirmModal';
+import { AiSettingsModal } from './components/AiSettingsModal';
 import { RollbackGuardModal } from './components/RollbackGuardModal';
 import { AppHeader, type WorkspaceTab } from './components/AppHeader';
 import { AppFooter } from './components/AppFooter';
@@ -119,6 +120,7 @@ export default function App() {
     impact: StageRollbackImpact;
   } | null>(null);
   // Chrome Extension Web-Connect Bridge state
+  const [aiSettingsOpen, setAiSettingsOpen] = useState<false | 'menu' | 'required'>(false);
   const [pendingExtId, setPendingExtId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
@@ -909,6 +911,7 @@ export default function App() {
           setSheetMeta(null);
           if (token) loadSheetList(token, false);
         }}
+        onOpenAiSettings={() => setAiSettingsOpen('menu')}
         onSignOut={handleSignOut}
       />
 
@@ -1017,6 +1020,7 @@ export default function App() {
               onRequestSaveBatch={requestSaveJobsBatch}
               onViewLedger={() => handleNavigate('ledger')}
               onAuthExpired={handleAuthExpired}
+              onNeedAiSettings={() => setAiSettingsOpen('required')}
             />
           </div>
         )}
@@ -1033,8 +1037,13 @@ export default function App() {
           busy={mutating}
           onClose={() => !mutating && setUploadCopyModal({ open: false, job: null })}
           onAuthExpired={handleAuthExpired}
+          onNeedAiSettings={() => setAiSettingsOpen('required')}
           onSubmit={requestUploadApplicantCopy}
         />
+      )}
+
+      {aiSettingsOpen && (
+        <AiSettingsModal required={aiSettingsOpen === 'required'} onClose={() => setAiSettingsOpen(false)} />
       )}
 
       <ConfirmModal
