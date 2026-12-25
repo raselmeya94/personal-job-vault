@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { APPLICATION_HEADERS, type AutofillProfile, type SheetMetadata } from '../types';
+import { AI_PROVIDERS } from './aiSettings';
 
 export interface ExtensionBuildOptions {
   apiBaseUrl: string;
@@ -68,7 +69,7 @@ function buildManifest(options: ExtensionBuildOptions) {
   const manifest: Record<string, any> = {
     manifest_version: 3,
     name: 'JobVault — Personal Job Tracker',
-    version: '1.8.5',
+    version: '1.9.0',
     description:
       'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, 2-stage background circular extraction, quick Applicant Copy / Admit Card Drive upload with auto stage upgrade, autofill portals, admit-card keys, and 72-hour unpaid payment alerts.',
     permissions: [
@@ -305,6 +306,7 @@ function buildPopupHtml(): string {
             <p id="scanMsg" class="feedback-text"></p>
             <div id="scanErrorActions" class="feedback-actions hidden">
               <button id="openInWebExtractBtn" class="btn-amber full hidden" type="button">Open in JobVault Web App to Extract</button>
+              <button id="openAiFromScanBtn" class="btn-amber full hidden" type="button">Open AI settings</button>
             </div>
           </div>
         </div>
@@ -334,6 +336,10 @@ function buildPopupHtml(): string {
             <label>Organization <input id="extOrg" type="text" /></label>
             <label>Post Name <input id="extPost" type="text" /></label>
             <div class="two-col">
+              <label>Circular Ref <input id="extRef" type="text" placeholder="Memo / ref no." /></label>
+              <label>Age Limit <input id="extAge" type="text" placeholder="e.g. 18-32 years" /></label>
+            </div>
+            <div class="two-col">
               <label>Grade <input id="extGrade" type="text" /></label>
               <label>Vacancies <input id="extVacancies" type="text" placeholder="e.g. 165" /></label>
             </div>
@@ -347,6 +353,7 @@ function buildPopupHtml(): string {
             </div>
             <div id="extEndHint" class="field-hint error hidden"></div>
             <label>Qualifications <textarea id="extQual" rows="2"></textarea></label>
+            <label>Exam / Admit notes <textarea id="extNotes" rows="2" placeholder="Fee deadline, SMS format, admit card info"></textarea></label>
             <label>Apply URL <input id="extUrl" type="url" /></label>
             <label>Initial Status
               <select id="extStatus">
@@ -521,7 +528,42 @@ function buildPopupHtml(): string {
 
       <!-- SETTINGS PANEL -->
       <main id="panel-settings" class="panel">
-        <div class="card">
+        <div id="aiCard" class="card">
+          <div class="card-head">
+            <span class="card-title">AI for extraction</span>
+            <span id="aiStatusTag" class="ai-tag">Not set</span>
+          </div>
+          <p class="helper">Reads circular PDFs and Applicant Copies with your own key. Stored only in this browser.</p>
+          <div class="two-col mt-sm">
+            <label>Provider
+              <select id="aiProvider">
+                <option value="gemini">Google Gemini</option>
+                <option value="groq">Groq</option>
+              </select>
+            </label>
+            <label>Model
+              <select id="aiModel"></select>
+            </label>
+          </div>
+          <label id="aiCustomModelWrap" class="field-label mt-sm hidden">Custom model ID
+            <input id="aiCustomModel" type="text" class="mono" placeholder="Type any model ID" />
+          </label>
+          <div class="card-head mt-sm">
+            <label class="field-label" for="aiKey" id="aiKeyLabel">API key</label>
+            <button id="aiKeyLink" class="text-btn" type="button">Get a key</button>
+          </div>
+          <div class="url-row">
+            <input id="aiKey" type="password" class="mono" autocomplete="off" placeholder="Paste your API key" />
+            <button id="aiKeyToggle" class="btn-soft" type="button">Show</button>
+          </div>
+          <p id="aiNote" class="field-hint muted"></p>
+          <button id="saveAiBtn" class="btn-primary full mt" type="button">Save AI settings</button>
+          <div id="aiFeedback" class="feedback hidden">
+            <p id="aiMsg" class="feedback-text"></p>
+          </div>
+        </div>
+
+        <div class="card mt">
           <div class="card-head">
             <span class="card-title">72-hour payment reminders</span>
           </div>
@@ -795,7 +837,7 @@ body {
 .input-with-icon { position: relative; flex: 1; min-width: 0; }
 .field-ico { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: #94a3b8; pointer-events: none; z-index: 1; }
 
-input[type="text"], input[type="url"], select, textarea {
+input[type="text"], input[type="url"], input[type="password"], select, textarea {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid #cbd5e1;
@@ -1210,7 +1252,7 @@ body { background: linear-gradient(180deg, #f0fdfa 0%, #f8fafc 140px, #eef2ff 10
 .card { border-radius: 14px; box-shadow: 0 10px 24px -16px rgba(15, 23, 42, 0.45); transition: box-shadow 160ms ease; }
 .card:hover { box-shadow: 0 14px 28px -14px rgba(15, 118, 110, 0.45); }
 .card-title { font-weight: 800; }
-input[type="text"], input[type="url"], select, textarea { border-radius: 10px; padding: 9px 11px; }
+input[type="text"], input[type="url"], input[type="password"], select, textarea { border-radius: 10px; padding: 9px 11px; }
 input:hover:not(:disabled), select:hover, textarea:hover { border-color: #5eead4; }
 .btn-primary { background: linear-gradient(135deg, #0d9488 0%, #0f766e 55%, #4f46e5 140%); border-radius: 10px; padding: 10px 15px; box-shadow: 0 10px 20px -10px rgba(13, 148, 136, 0.9); transition: transform 140ms ease, box-shadow 140ms ease, filter 140ms ease; }
 .btn-primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 14px 24px -10px rgba(13, 148, 136, 1); }
@@ -1223,6 +1265,45 @@ input:hover:not(:disabled), select:hover, textarea:hover { border-color: #5eead4
 .dropzone { border-radius: 12px; transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease; }
 .dropzone:hover { transform: translateY(-1px); }
 .post-item { border-radius: 10px; }
+
+/* In-popup dropdown (native <select> lists open outside the popup window) */
+.jv-select { position: relative; width: 100%; }
+.jv-select select.jv-native { display: none !important; }
+.jv-select-btn {
+  position: relative; display: block; width: 100%; text-align: left;
+  padding: 9px 30px 9px 11px; border: 1px solid #cbd5e1; border-radius: 10px;
+  background: #ffffff; color: var(--ink); font-size: 12px; font-weight: 500; line-height: 1.35; font-family: inherit;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.jv-select-btn::after {
+  content: ''; position: absolute; right: 12px; top: 50%; width: 6px; height: 6px;
+  border-right: 1.6px solid #64748b; border-bottom: 1.6px solid #64748b;
+  transform: translateY(-70%) rotate(45deg);
+}
+.jv-select-btn:hover:not(:disabled) { border-color: #5eead4; }
+.jv-select-btn.placeholder { color: #94a3b8; }
+.jv-select-btn:disabled { background: #f1f5f9; color: #94a3b8; cursor: not-allowed; }
+.jv-select.open .jv-select-btn, .jv-select-btn:focus-visible { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12); }
+.jv-select-menu {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 60;
+  background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 4px;
+  box-shadow: 0 18px 36px -14px rgba(15, 23, 42, 0.4);
+}
+.jv-select-menu input.jv-select-search { margin-bottom: 4px; padding: 7px 9px; }
+.jv-select-list { max-height: 210px; overflow-y: auto; }
+.jv-select-opt {
+  display: block; width: 100%; text-align: left; border: 0; background: none; cursor: pointer;
+  padding: 7px 9px; border-radius: 7px; font-size: 12px; font-weight: 500; line-height: 1.35;
+  color: var(--ink); font-family: inherit; white-space: normal;
+}
+.jv-select-opt:hover:not(:disabled) { background: #f0fdfa; }
+.jv-select-opt.active { background: #ccfbf1; color: #115e59; font-weight: 700; }
+.jv-select-opt.muted { color: #94a3b8; }
+.jv-select-opt:disabled { color: #cbd5e1; cursor: default; }
+.jv-select-empty { padding: 8px 9px; font-size: 11.5px; color: #94a3b8; }
+.ai-tag { font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #fef3c7; color: #92400e; }
+.ai-tag.ready { background: #ccfbf1; color: #115e59; }
 `;
 }
 
@@ -1541,7 +1622,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
   if (message?.type !== 'JOBVAULT_CONNECT_SESSION') {
     return false;
   }
-  getStorage(['jobvaultConfig', 'jobvaultAccountSheets']).then(async (store) => {
+  getStorage(['jobvaultConfig', 'jobvaultAccountSheets', 'jobvaultAi']).then(async (store) => {
     try {
       const cfg = store.jobvaultConfig || {};
       const allowedBase = String(cfg.apiBaseUrl || DEFAULT_API_BASE);
@@ -1580,6 +1661,19 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
         if (email) accountSheets[email] = sid;
       }
       await setStorage({ jobvaultConfig: nextConfig, jobvaultAccountSheets: accountSheets });
+      const ownAi = store.jobvaultAi || {};
+      const webAi = message.ai;
+      if (webAi && (webAi.provider === 'gemini' || webAi.provider === 'groq')
+        && (webAi.gemini?.apiKey || webAi.groq?.apiKey)
+        && !(ownAi.gemini?.apiKey || ownAi.groq?.apiKey)) {
+        await setStorage({
+          jobvaultAi: {
+            provider: webAi.provider,
+            gemini: { model: String(webAi.gemini?.model || ''), apiKey: String(webAi.gemini?.apiKey || '') },
+            groq: { model: String(webAi.groq?.model || ''), apiKey: String(webAi.groq?.apiKey || '') },
+          },
+        });
+      }
       checkAlerts(false);
       sendResponse({ ok: true });
     } catch (err) {
@@ -1626,6 +1720,7 @@ async function setExtractError(error, opts = {}) {
       runId: opts.runId || '',
       error,
       isHtmlError: Boolean(opts.isHtmlError),
+      needsAi: Boolean(opts.needsAi),
       sourceType: opts.sourceType || 'url',
       fileName: opts.fileName || '',
       pdfUrl: opts.pdfUrl || '',
@@ -1637,9 +1732,12 @@ async function setExtractError(error, opts = {}) {
 }
 
 async function runBackgroundExtract(payload, pdfUrl, meta = {}) {
-  const stored = await getStorage(['jobvaultConfig', 'jobvaultAuthSession']);
+  const stored = await getStorage(['jobvaultConfig', 'jobvaultAuthSession', 'jobvaultAi']);
   const cfg = stored.jobvaultConfig || {};
   const session = stored.jobvaultAuthSession || {};
+  const aiStore = stored.jobvaultAi || {};
+  const aiProvider = aiStore.provider === 'groq' ? 'groq' : 'gemini';
+  const ai = { provider: aiProvider, model: String(aiStore[aiProvider]?.model || ''), apiKey: String(aiStore[aiProvider]?.apiKey || '') };
   const token = String(session.accessToken || '');
   const base = String(cfg.apiBaseUrl || DEFAULT_API_BASE || '').replace(/\\/+$/, '');
   const sourceType = meta.sourceType || (payload?.pdfBase64 ? 'file' : 'url');
@@ -1654,6 +1752,11 @@ async function runBackgroundExtract(payload, pdfUrl, meta = {}) {
   if (!base) {
     await setExtractError('Extraction server URL is missing in Settings.', { sourceType, fileName, pdfUrl: cleanUrl });
     return { ok: false, error: 'Missing server URL.' };
+  }
+
+  if (!ai.apiKey) {
+    await setExtractError('AI is not set up yet. Open Settings → AI for extraction, choose a provider and add your API key.', { sourceType, fileName, pdfUrl: cleanUrl, needsAi: true });
+    return { ok: false, error: 'AI not set up.' };
   }
 
   if (sourceType === 'url') {
@@ -1814,7 +1917,7 @@ async function runBackgroundExtract(payload, pdfUrl, meta = {}) {
         'Content-Type': 'application/json',
         Authorization: 'Bearer ' + token,
       },
-      body: JSON.stringify(extractPayload),
+      body: JSON.stringify({ ...extractPayload, ai }),
       signal: exCtrl.signal,
     });
 
@@ -1842,7 +1945,7 @@ async function runBackgroundExtract(payload, pdfUrl, meta = {}) {
     }
 
     if (!res.ok) {
-      throw new Error(json?.error || 'Extraction failed.');
+      throw Object.assign(new Error(json?.error || 'Extraction failed.'), { code: json?.code || '' });
     }
 
     if (!json?.extracted) {
@@ -1915,7 +2018,7 @@ async function runBackgroundExtract(payload, pdfUrl, meta = {}) {
       return { ok: false, cancelled: true };
     }
 
-    await setExtractError(msg, { runId, isHtmlError: false, sourceType, fileName, pdfUrl: cleanUrl });
+    await setExtractError(msg, { runId, isHtmlError: false, sourceType, fileName, pdfUrl: cleanUrl, needsAi: err?.code === 'AI_SETUP' || err?.code === 'AI_KEY' });
     return { ok: false, error: msg };
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
@@ -2095,6 +2198,7 @@ function buildPopupJs(defaults: {
   useNativeChromeOAuth: boolean;
 }): string {
   return `const DEFAULTS = ${JSON.stringify(defaults, null, 2)};
+const AI_PROVIDERS = ${JSON.stringify(AI_PROVIDERS)};
 const HEADERS = ${JSON.stringify([...APPLICATION_HEADERS])};
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
@@ -2107,6 +2211,7 @@ const EXTRACT_STALE_MS = 265000;
 let config = { ...DEFAULTS };
 let cachedProfile = { ...(DEFAULTS.profile || {}) };
 let alertPrefs = { enabled: true, intervalMinutes: 30 };
+let aiConfig = { provider: 'gemini', gemini: { model: '', apiKey: '' }, groq: { model: '', apiKey: '' } };
 let accessToken = null;
 let userEmail = '';
 let loadedJobs = [];
@@ -2657,6 +2762,9 @@ function fillExtractedForm(data, circularFallback) {
   $('extQual').value = data.qualifications || '';
   $('extUrl').value = data.applyUrl || base.applyUrl || '';
   $('extFee').value = data.applicationFee || base.applicationFee || '';
+  $('extRef').value = data.circularRef || base.circularRef || '';
+  $('extAge').value = data.ageLimit || base.ageLimit || '';
+  $('extNotes').value = data.admitCardHint || base.admitCardHint || '';
   syncExtDeadlineUi(true);
 }
 
@@ -3802,11 +3910,12 @@ function setExtractingUi(isExtracting, startedAtMs, sourceLabel, stage) {
   showFeedback('scanFeedback', 'scanMsg', statusMsg, 'ok');
 }
 
-function setWebHandoffVisible(visible) {
+function setWebHandoffVisible(visible, needsAi = false) {
   const btn = $('openInWebExtractBtn');
   const wrap = $('scanErrorActions');
   btn.classList.toggle('hidden', !visible);
-  wrap.classList.toggle('hidden', !visible);
+  $('openAiFromScanBtn').classList.toggle('hidden', !needsAi);
+  wrap.classList.toggle('hidden', !visible && !needsAi);
 }
 
 function updateEditingBanner() {
@@ -4002,7 +4111,7 @@ function applyExtractState(state) {
       setWebHandoffVisible(true);
       showFeedback('scanFeedback', 'scanMsg', state.error || 'Server returned a webpage instead of API JSON.', 'warning');
     } else {
-      setWebHandoffVisible(false);
+      setWebHandoffVisible(false, Boolean(state.needsAi));
       showFeedback('scanFeedback', 'scanMsg', state.error || 'Extraction failed.', 'error');
     }
     return;
@@ -4056,6 +4165,135 @@ function applyExtractState(state) {
   }
 }
 
+// Native <select> lists open as OS windows that spill outside the popup. This draws the list
+// inside the popup instead; the hidden <select> still owns .value, options and 'change' events.
+function enhanceSelect(sel) {
+  const wrap = document.createElement('div');
+  const btn = document.createElement('button');
+  const menu = document.createElement('div');
+  wrap.className = 'jv-select';
+  btn.type = 'button';
+  btn.className = 'jv-select-btn';
+  menu.className = 'jv-select-menu hidden';
+  sel.parentNode.insertBefore(wrap, sel);
+  wrap.append(btn, sel, menu);
+  sel.classList.add('jv-native');
+
+  const syncLabel = () => {
+    const opt = sel.options[sel.selectedIndex];
+    btn.textContent = opt ? opt.textContent : 'Select...';
+    btn.classList.toggle('placeholder', !sel.value);
+    btn.disabled = sel.disabled;
+  };
+  const close = () => {
+    menu.classList.add('hidden');
+    wrap.classList.remove('open');
+  };
+  const renderList = (query) => {
+    const list = menu.querySelector('.jv-select-list');
+    const q = String(query || '').trim().toLowerCase();
+    list.textContent = '';
+    Array.from(sel.options).forEach((opt) => {
+      if (q && !opt.textContent.toLowerCase().includes(q)) return;
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'jv-select-opt' + (opt.value === sel.value ? ' active' : '') + (opt.value ? '' : ' muted');
+      item.textContent = opt.textContent;
+      item.disabled = opt.disabled;
+      item.addEventListener('click', () => {
+        close();
+        btn.focus();
+        if (sel.value === opt.value) return;
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      list.appendChild(item);
+    });
+    if (!list.children.length) {
+      const empty = document.createElement('div');
+      empty.className = 'jv-select-empty';
+      empty.textContent = 'No match';
+      list.appendChild(empty);
+    }
+  };
+
+  btn.addEventListener('click', () => {
+    if (wrap.classList.contains('open')) {
+      close();
+      return;
+    }
+    menu.textContent = '';
+    if (sel.options.length > 7) {
+      const search = document.createElement('input');
+      search.type = 'text';
+      search.className = 'jv-select-search';
+      search.placeholder = 'Search...';
+      search.addEventListener('input', () => renderList(search.value));
+      menu.appendChild(search);
+    }
+    const list = document.createElement('div');
+    list.className = 'jv-select-list';
+    menu.appendChild(list);
+    renderList('');
+    menu.classList.remove('hidden');
+    wrap.classList.add('open');
+    list.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+    menu.scrollIntoView({ block: 'nearest' });
+    menu.querySelector('.jv-select-search')?.focus();
+  });
+  document.addEventListener('click', (e) => {
+    if (!wrap.contains(e.target)) close();
+  });
+  wrap.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !wrap.classList.contains('open')) return;
+    e.stopPropagation();
+    close();
+    btn.focus();
+  });
+
+  const nativeValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+  Object.defineProperty(sel, 'value', {
+    get() { return nativeValue.get.call(this); },
+    set(v) { nativeValue.set.call(this, v); syncLabel(); },
+  });
+  sel.addEventListener('change', syncLabel);
+  new MutationObserver(syncLabel).observe(sel, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+  syncLabel();
+}
+
+function renderAiForm(provider) {
+  const info = AI_PROVIDERS[provider];
+  const saved = aiConfig[provider] || { model: '', apiKey: '' };
+  const isCustom = Boolean(saved.model) && !info.models.includes(saved.model);
+  const modelSel = $('aiModel');
+  modelSel.textContent = '';
+  info.models.concat('__custom__').forEach((m, i) => {
+    const opt = document.createElement('option');
+    opt.value = m;
+    opt.textContent = m === '__custom__' ? 'Custom model ID...' : m + (i === 0 ? ' (default)' : '');
+    modelSel.appendChild(opt);
+  });
+  $('aiProvider').value = provider;
+  modelSel.value = isCustom ? '__custom__' : (saved.model || info.models[0]);
+  $('aiCustomModel').value = isCustom ? saved.model : '';
+  $('aiCustomModelWrap').classList.toggle('hidden', !isCustom);
+  $('aiKey').value = saved.apiKey || '';
+  $('aiKeyLabel').textContent = info.label + ' API key';
+  $('aiNote').textContent = info.note;
+  const active = aiConfig[aiConfig.provider];
+  $('aiStatusTag').textContent = active?.apiKey
+    ? AI_PROVIDERS[aiConfig.provider].label + ' · ' + (active.model || AI_PROVIDERS[aiConfig.provider].models[0])
+    : 'Not set';
+  $('aiStatusTag').classList.toggle('ready', Boolean(active?.apiKey));
+}
+
+function openAiSettings(message) {
+  document.querySelector('.tab[data-tab="settings"]')?.click();
+  showFeedback('aiFeedback', 'aiMsg', message, 'warning');
+  $('aiCard').scrollIntoView({ block: 'start' });
+  $('aiKey').focus();
+}
+
 async function init() {
   const stored = await getStorage([
     'jobvaultConfig',
@@ -4063,7 +4301,11 @@ async function init() {
     'jobvaultAlertPrefs',
     'jobvaultExtractDraftUrl',
     'jobvaultExtractState',
+    'jobvaultAi',
   ]);
+  if (stored.jobvaultAi) aiConfig = { ...aiConfig, ...stored.jobvaultAi };
+  document.querySelectorAll('select').forEach(enhanceSelect);
+  renderAiForm(aiConfig.provider === 'groq' ? 'groq' : 'gemini');
   if (stored.jobvaultConfig) {
     config = { ...DEFAULTS, ...stored.jobvaultConfig, apiBaseUrl: stored.jobvaultConfig.apiBaseUrl || DEFAULTS.apiBaseUrl };
   }
@@ -4103,6 +4345,10 @@ async function init() {
     if (changes.jobvaultExtractState) {
       applyExtractState(changes.jobvaultExtractState.newValue || null);
     }
+    if (changes.jobvaultAi?.newValue) {
+      aiConfig = { ...aiConfig, ...changes.jobvaultAi.newValue };
+      renderAiForm(aiConfig.provider === 'groq' ? 'groq' : 'gemini');
+    }
   });
 
   document.querySelectorAll('.tab').forEach((btn) => {
@@ -4112,6 +4358,46 @@ async function init() {
       btn.classList.add('active');
       $('panel-' + btn.dataset.tab).classList.add('active');
     });
+  });
+
+  $('aiProvider').addEventListener('change', () => renderAiForm($('aiProvider').value));
+  $('aiModel').addEventListener('change', () => {
+    const custom = $('aiModel').value === '__custom__';
+    $('aiCustomModelWrap').classList.toggle('hidden', !custom);
+    if (custom) $('aiCustomModel').focus();
+  });
+  $('aiKeyToggle').addEventListener('click', () => {
+    const show = $('aiKey').type === 'password';
+    $('aiKey').type = show ? 'text' : 'password';
+    $('aiKeyToggle').textContent = show ? 'Hide' : 'Show';
+  });
+  $('aiKeyLink').addEventListener('click', () => {
+    chrome.tabs.create({ url: AI_PROVIDERS[$('aiProvider').value].keyUrl });
+  });
+  $('openAiFromScanBtn').addEventListener('click', () => openAiSettings('Add or fix your API key, save, then go back to Scan and extract again.'));
+  $('saveAiBtn').addEventListener('click', async () => {
+    const provider = $('aiProvider').value;
+    const info = AI_PROVIDERS[provider];
+    const apiKey = $('aiKey').value.trim();
+    const model = $('aiModel').value === '__custom__' ? $('aiCustomModel').value.trim() : $('aiModel').value;
+    if (!apiKey) {
+      showFeedback('aiFeedback', 'aiMsg', 'Paste your ' + info.label + ' API key first.', 'error');
+      $('aiKey').focus();
+      return;
+    }
+    if (!model) {
+      showFeedback('aiFeedback', 'aiMsg', 'Type a custom model ID or pick one from the list.', 'error');
+      return;
+    }
+    const prefix = info.keyPrefix.replace('...', '');
+    if (prefix && !apiKey.startsWith(prefix)) {
+      showFeedback('aiFeedback', 'aiMsg', 'Saved, but ' + info.label + ' keys usually start with "' + prefix + '". Double-check it if extraction fails.', 'warning');
+    } else {
+      showFeedback('aiFeedback', 'aiMsg', 'Saved. Extraction now uses ' + info.label + ' · ' + model + '.');
+    }
+    aiConfig = { ...aiConfig, provider, [provider]: { model, apiKey } };
+    await setStorage({ jobvaultAi: aiConfig });
+    renderAiForm(provider);
   });
 
   $('gateSignInBtn').addEventListener('click', async () => {
@@ -4247,6 +4533,10 @@ async function init() {
   $('extractBtn').addEventListener('click', async () => {
     setWebHandoffVisible(false);
     showFeedback('scanFeedback', 'scanMsg', '');
+    if (!aiConfig[aiConfig.provider]?.apiKey) {
+      openAiSettings('Set up AI first: choose a provider, paste your API key and save. Then go back to Scan and click Extract.');
+      return;
+    }
     const file = $('pdfFileInput').files?.[0];
     const pdfUrl = $('pdfUrlInput').value.trim();
 
@@ -4346,17 +4636,17 @@ async function init() {
         const built = buildSheetRow({
           organization: lastExtractedCircular.organization || $('extOrg').value.trim(),
           postName: p.postName || '',
-          circularRef: lastExtractedCircular.circularRef || '',
+          circularRef: $('extRef').value.trim() || lastExtractedCircular.circularRef || '',
           grade: p.grade || '',
           salary: p.salary || '',
           vacancies: p.vacancies || '',
           startDate: lastExtractedCircular.startDate || $('extStart').value.trim(),
           endDate: postEnd,
           qualifications: p.qualifications || '',
-          ageLimit: lastExtractedCircular.ageLimit || '',
+          ageLimit: p.ageLimit || $('extAge').value.trim() || lastExtractedCircular.ageLimit || '',
           applicationFee: p.applicationFee || lastExtractedCircular.applicationFee || '',
           applyUrl: lastExtractedCircular.applyUrl || $('extUrl').value.trim(),
-          admitCardHint: lastExtractedCircular.admitCardHint || '',
+          admitCardHint: $('extNotes').value.trim() || lastExtractedCircular.admitCardHint || '',
           status: effectiveStatus,
         });
         rows.push(built.row);
@@ -4409,17 +4699,17 @@ async function init() {
       const built = buildSheetRow({
         organization: $('extOrg').value.trim(),
         postName,
-        circularRef: lastExtractedCircular?.circularRef || '',
+        circularRef: $('extRef').value.trim(),
         grade: $('extGrade').value.trim(),
         salary: $('extSalary').value.trim(),
         vacancies: $('extVacancies').value.trim(),
         startDate: $('extStart').value.trim(),
         endDate: $('extEnd').value.trim(),
         qualifications: $('extQual').value.trim(),
-        ageLimit: lastExtractedCircular?.ageLimit || '',
+        ageLimit: $('extAge').value.trim(),
         applicationFee: $('extFee').value.trim(),
         applyUrl: $('extUrl').value.trim(),
-        admitCardHint: lastExtractedCircular?.admitCardHint || '',
+        admitCardHint: $('extNotes').value.trim(),
         status,
       });
       const range = encodeURIComponent(escapeTab(config.applicationsTabName) + '!A:U');
@@ -4544,6 +4834,8 @@ async function init() {
     showFeedback('docFeedback', 'docMsg', 'Reading User ID, post name, payment status & application time...');
 
     try {
+      const ai = aiConfig[aiConfig.provider];
+      if (!ai?.apiKey) throw new Error('AI is not set up (Settings → AI for extraction), so details were not read automatically.');
       const base64 = await fileToBase64(file);
       const base = String(config.apiBaseUrl || DEFAULTS.apiBaseUrl || '').replace(/\\/+$/, '');
       const res = await fetch(base + '/api/extract-applicant-copy', {
@@ -4552,7 +4844,11 @@ async function init() {
           'Content-Type': 'application/json',
           Authorization: 'Bearer ' + accessToken,
         },
-        body: JSON.stringify({ pdfBase64: base64, mimeType: file.type || 'application/pdf' }),
+        body: JSON.stringify({
+          pdfBase64: base64,
+          mimeType: file.type || 'application/pdf',
+          ai: { provider: aiConfig.provider, model: ai.model || '', apiKey: ai.apiKey },
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || 'Could not read that document automatically.');
@@ -5023,7 +5319,7 @@ document.addEventListener('DOMContentLoaded', init);
 
 function buildReadme(options: ExtensionBuildOptions): string {
   const dedicated = (options.chromeExtensionClientId || '').trim();
-  return `# JobVault Chrome Extension (v1.8.5)
+  return `# JobVault Chrome Extension (v1.9.0)
 
 Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, 2-stage background circular PDF extraction matching the web app, quick Applicant Copy / Admit Card upload into Google Drive (\`JobVault Documents/{Job Title}/\`) with automatic stage upgrade & 72h timer start/stop, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
 

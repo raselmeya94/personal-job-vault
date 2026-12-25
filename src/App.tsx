@@ -58,6 +58,7 @@ import {
 } from './components/UploadApplicantCopyModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { AiSettingsModal } from './components/AiSettingsModal';
+import { aiSettings } from './lib/aiSettings';
 import { RollbackGuardModal } from './components/RollbackGuardModal';
 import { AppHeader, type WorkspaceTab } from './components/AppHeader';
 import { AppFooter } from './components/AppFooter';
@@ -155,6 +156,7 @@ export default function App() {
         spreadsheetId: sheetMeta?.spreadsheetId || '',
         applicationsTabName: sheetMeta?.applicationsTabName || 'Applications',
         profileTabName: sheetMeta?.profileTabName || 'AutofillProfile',
+        ai: aiSettings(),
       },
       (res: any) => {
         const lastError = chromeApi.runtime?.lastError?.message;
