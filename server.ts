@@ -124,29 +124,41 @@ async function downloadCircularOnce(initialUrl: string): Promise<CachedCircularF
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
-    let response: globalThis.Response;
-    try {
-      response = await fetch(safeUrl.toString(), {
-        method: 'GET',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          Accept: 'application/pdf,image/png,image/jpeg,image/webp,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8',
-          Referer: `${safeUrl.origin}/`,
-        },
-      });
-    } catch (err: any) {
+    let response: globalThis.Response | null = null;
+    const baseHeaders: Record<string, string> = {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      Accept: 'application/pdf,image/png,image/jpeg,image/webp,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8',
+    };
+    const headerAttempts: Array<Record<string, string>> = [
+      { ...baseHeaders, Referer: `${safeUrl.origin}/` },
+      baseHeaders,
+    ];
+    let lastFetchErr: any = null;
+    for (const headers of headerAttempts) {
+      try {
+        response = await fetch(safeUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers,
+        });
+        break;
+      } catch (err: any) {
+        lastFetchErr = err;
+        if (isAbortError(err)) break;
+      }
+    }
+    if (!response) {
       clearTimeout(timer);
-      if (isAbortError(err)) {
+      if (isAbortError(lastFetchErr)) {
         throw new Error(
           'The portal took too long to respond while downloading this PDF. Download it in your browser and use Upload PDF instead.'
         );
       }
       throw new Error(
-        'Could not connect to that PDF link. Download it in your browser and use Upload PDF instead.'
+        `Could not connect to ${safeUrl.hostname} (it may block server downloads or be temporarily unreachable). Open the PDF in your browser to download it, then use Upload PDF.`
       );
     }
 
@@ -214,6 +226,16 @@ async function downloadCircularOnce(initialUrl: string): Promise<CachedCircularF
     if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
 
     if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+      const setCookie = response.headers.get('set-cookie') || '';
+      const headText = buffer.subarray(0, 2048).toString('utf8');
+      const isBotBlock =
+        /request rejected|support id is|cf-chl|challenge-platform|just a moment/i.test(headText) ||
+        /\bTS[0-9a-f]{8}=/i.test(setCookie);
+      if (isBotBlock) {
+        throw new Error(
+          `${safeUrl.hostname} uses browser/bot verification that blocks server PDF downloads. Open the PDF in your browser, download it, and use Upload PDF instead.`
+        );
+      }
       throw new Error(
         'That link did not return a PDF or circular image (it may require login or return an HTML webpage). Download the PDF and upload it instead.'
       );
