@@ -76,8 +76,17 @@ export function GovCircularsView({
           onAuthExpired();
           return;
         }
-        const json = await res.json().catch(() => ({}));
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          throw new Error(
+            'Backend API (/api/gov-circulars) returned HTML instead of JSON. Make sure api/index.ts and vercel.json are pushed and redeployed on Vercel.'
+          );
+        }
+        const json = await res.json().catch(() => null);
         if (!res.ok) throw new Error(json?.error || 'Could not load government jobs.');
+        if (!json || typeof json !== 'object') {
+          throw new Error('Could not parse government jobs response from server.');
+        }
         if (cancelled) return;
         if (Array.isArray(json.orgs)) {
           setOrgs(json.orgs);
