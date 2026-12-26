@@ -413,13 +413,20 @@ export function getPaymentWindowInfo(
   nowMs = Date.now()
 ): PaymentWindowInfo | null {
   const effectiveStatus = getEffectiveStatus(job, nowMs);
-  if (job.paymentStatus === 'Paid') return null;
+  const payLower = (job.paymentStatus || '').trim().toLowerCase();
+  if (payLower === 'paid') return null;
   if (
     effectiveStatus === 'Paid & Confirmed' ||
     effectiveStatus === 'Admit Card Ready' ||
     effectiveStatus === 'Exam Done' ||
     effectiveStatus === 'Expired' ||
     effectiveStatus === 'Past Deadline - Needs Setup'
+  ) {
+    return null;
+  }
+  if (
+    job.notes &&
+    parseDriveLinksFromNotes(job.notes).some((l) => l.kind === 'paid' || l.kind === 'admit')
   ) {
     return null;
   }

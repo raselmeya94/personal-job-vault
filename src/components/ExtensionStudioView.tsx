@@ -81,7 +81,7 @@ export function ExtensionStudioView({
         </span>
         <div>
           <h2 className="text-xl font-bold tracking-tight text-slate-900">
-            Download Chrome extension (v1.9.0)
+            Download Chrome extension (v1.9.2)
           </h2>
           <p className="mt-1 text-sm text-slate-600">
             A Manifest V3 mini-app with Google Sign-In, auto Sheet creation,
@@ -292,7 +292,7 @@ export function ExtensionStudioView({
           <div className="rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-100 via-teal-50/60 to-indigo-50/70 p-5 shadow-lg shadow-slate-900/5">
             <div className="mb-3 flex items-center justify-between">
               <p className="text-xs font-medium text-slate-600">
-                Extension mini-app preview (v1.9.0)
+                Extension mini-app preview (v1.9.2)
               </p>
               <span className="font-mono text-[11px] text-slate-500">400 px</span>
             </div>

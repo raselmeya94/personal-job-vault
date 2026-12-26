@@ -1,4 +1,5 @@
 import { WorkspaceApiError } from './googleSheets';
+import { KNOWN_NOTE_PREFIXES, formatPaymentInstructionForStorage } from './paymentMethods';
 import type { ApplicantDocumentType } from '../types';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
@@ -243,6 +244,15 @@ export function parseDriveLinksFromNotes(notes: string): ParsedDriveLink[] {
   return results;
 }
 
+const KNOWN_NOTE_PREFIX_SET = new Set(KNOWN_NOTE_PREFIXES.map((p) => p.toLowerCase()));
+
+function getKnownLinePrefix(line: string): string | null {
+  const idx = line.indexOf(':');
+  if (idx <= 0) return null;
+  const candidate = line.slice(0, idx).trim().toLowerCase();
+  return KNOWN_NOTE_PREFIX_SET.has(candidate) ? candidate : null;
+}
+
 export function mergeDriveNotes(
   existingNotes: string,
   updates: Array<{ prefix: string; value: string }>
@@ -252,18 +262,55 @@ export function mergeDriveNotes(
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const normalizedUpdates = updates.filter((u) => u.prefix.trim() && u.value.trim());
+  const normalizedUpdates = updates
+    .map((u) => {
+      const prefix = u.prefix.trim();
+      const rawValue = u.value.trim();
+      const value =
+        prefix.toLowerCase() === 'payment sms'
+          ? formatPaymentInstructionForStorage(rawValue)
+          : rawValue;
+      return { prefix, value };
+    })
+    .filter((u) => u.prefix && u.value);
+
   const updatePrefixes = new Set(normalizedUpdates.map((u) => u.prefix.toLowerCase()));
 
-  const kept = existingLines.filter((line) => {
-    const lower = line.toLowerCase();
-    for (const p of updatePrefixes) {
-      if (lower.startsWith(`${p}:`)) return false;
-    }
-    return true;
-  });
+  const kept: string[] = [];
+  let skippingPaymentContinuation = false;
 
-  const added = normalizedUpdates.map((u) => `${u.prefix}: ${u.value.trim()}`);
+  for (const line of existingLines) {
+    const matchedPrefix = getKnownLinePrefix(line);
+    if (matchedPrefix) {
+      if (updatePrefixes.has(matchedPrefix)) {
+        skippingPaymentContinuation = matchedPrefix === 'payment sms';
+        continue;
+      }
+      skippingPaymentContinuation = false;
+      kept.push(line);
+      continue;
+    }
+
+    if (skippingPaymentContinuation) {
+      if (/^https:\/\/drive\.google\.com\//i.test(line)) {
+        skippingPaymentContinuation = false;
+        kept.push(line);
+      }
+      continue;
+    }
+
+    const lower = line.toLowerCase();
+    let matchesCustom = false;
+    for (const p of updatePrefixes) {
+      if (lower.startsWith(`${p}:`)) {
+        matchesCustom = true;
+        break;
+      }
+    }
+    if (!matchesCustom) kept.push(line);
+  }
+
+  const added = normalizedUpdates.map((u) => `${u.prefix}: ${u.value}`);
   return [...kept, ...added].join('\n');
 }
 
@@ -273,18 +320,47 @@ export function stripDriveNotes(
 ): string {
   const removeSet = new Set(prefixesToRemove.map((p) => p.trim().toLowerCase()).filter(Boolean));
   if (!removeSet.size) return existingNotes;
-  return (existingNotes || '')
+
+  const lines = (existingNotes || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((line) => {
-      if (!line) return false;
-      const lower = line.toLowerCase();
-      for (const p of removeSet) {
-        if (lower.startsWith(`${p}:`)) return false;
+    .filter(Boolean);
+
+  const kept: string[] = [];
+  let skippingPaymentContinuation = false;
+
+  for (const line of lines) {
+    const matchedPrefix = getKnownLinePrefix(line);
+    if (matchedPrefix) {
+      if (removeSet.has(matchedPrefix)) {
+        skippingPaymentContinuation = matchedPrefix === 'payment sms';
+        continue;
       }
-      return true;
-    })
-    .join('\n');
+      skippingPaymentContinuation = false;
+      kept.push(line);
+      continue;
+    }
+
+    if (skippingPaymentContinuation) {
+      if (/^https:\/\/drive\.google\.com\//i.test(line)) {
+        skippingPaymentContinuation = false;
+        kept.push(line);
+      }
+      continue;
+    }
+
+    const lower = line.toLowerCase();
+    let matchesCustom = false;
+    for (const p of removeSet) {
+      if (lower.startsWith(`${p}:`)) {
+        matchesCustom = true;
+        break;
+      }
+    }
+    if (!matchesCustom) kept.push(line);
+  }
+
+  return kept.join('\n');
 }
 
 export function extractDriveFileId(url: string): string | null {

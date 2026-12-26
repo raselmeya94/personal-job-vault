@@ -19,6 +19,7 @@ import {
   fetchJobRecords,
   fetchSheetMetadata,
   listAppSpreadsheets,
+  recordToRow,
   saveAutofillProfile,
   updateJobRecord,
 } from './lib/googleSheets';
@@ -129,6 +130,15 @@ export default function App() {
     const extId = (params.get('ext_id') || '').trim();
     return /^[a-p]{32}$/.test(extId) ? extId : null;
   });
+  const [connectedExtId, setConnectedExtId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const saved = (window.localStorage.getItem('jobvault.extensionId') || '').trim();
+      return /^[a-p]{32}$/.test(saved) ? saved : null;
+    } catch {
+      return null;
+    }
+  });
   const [extConnectState, setExtConnectState] = useState<
     'idle' | 'connecting' | 'connected' | 'error'
   >('idle');
@@ -140,7 +150,7 @@ export default function App() {
     if (!chromeApi?.runtime?.sendMessage) {
       setExtConnectState('error');
       setExtConnectError(
-        'Open this page in Google Chrome with the JobVault extension installed and reloaded (v1.3).'
+        'Open this page in Google Chrome with the JobVault extension installed and reloaded (v1.9.2).'
       );
       return;
     }
@@ -157,6 +167,7 @@ export default function App() {
         applicationsTabName: sheetMeta?.applicationsTabName || 'Applications',
         profileTabName: sheetMeta?.profileTabName || 'AutofillProfile',
         ai: aiSettings(),
+        rows: jobs.length > 0 ? jobs.map(recordToRow) : undefined,
       },
       (res: any) => {
         const lastError = chromeApi.runtime?.lastError?.message;
@@ -165,14 +176,52 @@ export default function App() {
           setExtConnectError(
             lastError ||
               res?.error ||
-              'Could not reach the extension. Make sure you reloaded v1.3 in chrome://extensions.'
+              'Could not reach the extension. Make sure you reloaded v1.9.2 in chrome://extensions.'
           );
           return;
         }
+        try {
+          window.localStorage.setItem('jobvault.extensionId', pendingExtId);
+        } catch {
+          // ignore storage quota errors
+        }
+        setConnectedExtId(pendingExtId);
         setExtConnectState('connected');
       }
     );
   };
+
+  // Keep connected Chrome extension automatically in sync with web app token, Sheet, and rows.
+  useEffect(() => {
+    if (!connectedExtId || !token || !sheetMeta) return;
+    const chromeApi = (window as any).chrome;
+    if (!chromeApi?.runtime?.sendMessage) return;
+    const timer = window.setTimeout(() => {
+      try {
+        chromeApi.runtime.sendMessage(
+          connectedExtId,
+          {
+            type: 'JOBVAULT_SYNC_ROWS',
+            accessToken: token,
+            expiresIn: 3500,
+            email: user?.email || '',
+            spreadsheetId: sheetMeta.spreadsheetId,
+            applicationsTabName: sheetMeta.applicationsTabName,
+            profileTabName: sheetMeta.profileTabName || 'AutofillProfile',
+            ai: aiSettings(),
+            rows: jobs.map(recordToRow),
+          },
+          () => {
+            // Silently ignore if extension was unloaded or reloaded.
+            void chromeApi.runtime?.lastError;
+          }
+        );
+      } catch {
+        // ignore if extension bridge is unavailable
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [connectedExtId, token, user?.email, sheetMeta, jobs]);
 
   // Popup notification (see src/lib/notify.tsx)
   const showFeedback = useCallback(

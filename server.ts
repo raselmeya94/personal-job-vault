@@ -1087,7 +1087,8 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
       },
       paymentInstruction: {
         type: 'string',
-        description: 'Concise SMS payment instruction with exact prefix, User ID, and shortcode (e.g., "1st SMS: NDR ZKGW2VDL to 16222; 2nd SMS: NDR YES <PIN> to 16222"), else empty string.',
+        description:
+          'FULL verbatim payment method & step-by-step instructions printed on the unpaid document (keep each line separated by \\n). Include the "Your User ID: ... pay the application fee within <time>..." line, 1st - SMS Format + [Example : ...] + 1st-SMS Reply, 2nd - SMS Format + [Example : ...] + 2nd-SMS Reply, shortcode (e.g. 16222), or full bKash/Nagad/bank payment steps if non-Teletalk. Empty string if absent.',
       },
       examDateHint: {
         type: 'string',
@@ -1180,11 +1181,11 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
         'Extract ONLY exact factual values visibly printed in the document. ' +
         'Always read the exact User ID letter-by-letter (e.g., ZKGW2VDL), the exact post name (splitting English and Bangla parts when both appear), ' +
         'the payment badge ([UNPAID] vs [PAID] vs Admit Card), the time printed after "pay the application fee within" as feeDeadline (this is the END of the 72-hour payment window, never the apply time), ' +
-        'any explicitly printed application submission time as appliedAt (leave empty otherwise), and the SMS payment instruction. Convert Bangla digits (০-৯) to ASCII (0-9). Leave absent fields empty.';
+        'any explicitly printed application submission time as appliedAt (leave empty otherwise), and the COMPLETE verbatim payment method / SMS payment instructions section (including the User ID & deadline line, 1st SMS format, Example, 1st-SMS Reply, 2nd SMS format, Example, 2nd-SMS Reply, and shortcode, keeping separate lines). Convert Bangla digits (০-৯) to ASCII (0-9). Leave absent fields empty.';
 
       const parsed = await runAi(req.body?.ai, {
         system: systemInstruction,
-        prompt: 'Read this Applicant Copy or Admit Card carefully and extract documentType, organization, postName, postNameEnglish, postNameBangla, circularRef, userId, paymentStatus, appliedAt, feeDeadline, paymentInstruction, examDateHint, and applicantName.',
+        prompt: 'Read this Applicant Copy or Admit Card carefully and extract documentType, organization, postName, postNameEnglish, postNameBangla, circularRef, userId, paymentStatus, appliedAt, feeDeadline, paymentInstruction (full verbatim payment steps from the bottom of the unpaid copy, preserving line breaks), examDateHint, and applicantName.',
         schema: APPLICANT_COPY_SCHEMA,
         file: { mimeType: effectiveMime, base64: strippedBase64 },
       });
@@ -1217,7 +1218,11 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
           paymentStatus: payStatus,
           appliedAt: docType === 'applicant_unpaid' && derivedAppliedAt ? derivedAppliedAt : normalizeBstTimestamp(parsed?.appliedAt),
           feeDeadline: toAsciiDigits(sanitizeString(parsed?.feeDeadline)),
-          paymentInstruction: toAsciiDigits(sanitizeString(parsed?.paymentInstruction)),
+          paymentInstruction: toAsciiDigits(sanitizeString(parsed?.paymentInstruction))
+            .split(/\r?\n/)
+            .map((line) => line.replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+            .join('\n'),
           examDateHint: toAsciiDigits(sanitizeString(parsed?.examDateHint)),
           applicantName: sanitizeString(parsed?.applicantName),
         },

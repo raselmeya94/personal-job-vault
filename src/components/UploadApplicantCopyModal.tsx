@@ -37,6 +37,11 @@ import {
 } from '../lib/googleDrive';
 import { notify, notifyError } from '../lib/notify';
 import { aiSettings } from '../lib/aiSettings';
+import {
+  formatPaymentInstructionForDisplay,
+  formatPaymentInstructionForStorage,
+  parsePaymentMethodFromNotes,
+} from '../lib/paymentMethods';
 
 export interface ApplicantCopySubmission {
   job: JobRecord;
@@ -317,6 +322,8 @@ export function UploadApplicantCopyModal({
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
   const [appliedAt, setAppliedAt] = useState('');
+  const [feeDeadline, setFeeDeadline] = useState('');
+  const [paymentInstruction, setPaymentInstruction] = useState('');
   const [docType, setDocType] = useState<ApplicantDocumentType>('applicant_unpaid');
   const [nextStatus, setNextStatus] = useState<ApplicationStatus>('Applied - Payment Pending');
   const [nextPaymentStatus, setNextPaymentStatus] = useState<PaymentStatus>('Pending');
@@ -331,6 +338,7 @@ export function UploadApplicantCopyModal({
 
   useEffect(() => {
     if (!open) return;
+    const existingPayment = initialJob ? parsePaymentMethodFromNotes(initialJob.notes) : null;
     setSelectedFile(null);
     setReading(false);
     setError(null);
@@ -338,6 +346,12 @@ export function UploadApplicantCopyModal({
     setUserId(initialJob?.userId || '');
     setPassword(initialJob?.password || '');
     setAppliedAt(initialJob?.appliedAt || '');
+    setFeeDeadline(existingPayment?.feeDeadline || '');
+    setPaymentInstruction(
+      existingPayment?.rawInstructions
+        ? formatPaymentInstructionForDisplay(existingPayment.rawInstructions)
+        : ''
+    );
     setDocType('applicant_unpaid');
     setSelectedJobKey(initialJob ? getJobKey(initialJob) : '');
     setAutoMatchedKey('');
@@ -572,6 +586,22 @@ export function UploadApplicantCopyModal({
           ? ext.appliedAt || chosen?.appliedAt || ''
           : chosen?.appliedAt || ext.appliedAt || ''
       );
+      const chosenPayment = chosen ? parsePaymentMethodFromNotes(chosen.notes) : null;
+      if (ext.documentType === 'applicant_unpaid') {
+        setFeeDeadline(ext.feeDeadline || chosenPayment?.feeDeadline || '');
+        setPaymentInstruction(
+          formatPaymentInstructionForDisplay(
+            ext.paymentInstruction || chosenPayment?.rawInstructions || ''
+          )
+        );
+      } else {
+        setFeeDeadline(chosenPayment?.feeDeadline || ext.feeDeadline || '');
+        setPaymentInstruction(
+          formatPaymentInstructionForDisplay(
+            chosenPayment?.rawInstructions || ext.paymentInstruction || ''
+          )
+        );
+      }
 
       const stage = suggestStage(ext.documentType, chosen);
       setNextStatus(stage.status);
@@ -669,8 +699,10 @@ export function UploadApplicantCopyModal({
       userId: userId.trim(),
       password: showPasswordField ? password.trim() : undefined,
       appliedAt: appliedAt.trim(),
-      feeDeadline: extracted?.feeDeadline || '',
-      paymentInstruction: extracted?.paymentInstruction || '',
+      feeDeadline: feeDeadline.trim() || extracted?.feeDeadline || '',
+      paymentInstruction:
+        formatPaymentInstructionForStorage(paymentInstruction) ||
+        formatPaymentInstructionForStorage(extracted?.paymentInstruction || ''),
       examDateHint: extracted?.examDateHint || '',
       extracted,
       replaceExistingUrl:
@@ -813,9 +845,9 @@ export function UploadApplicantCopyModal({
                     </span>
                   )}
                 </div>
-                {extracted?.feeDeadline && docType === 'applicant_unpaid' && (
+                {(feeDeadline.trim() || extracted?.feeDeadline) && docType === 'applicant_unpaid' && (
                   <span className="font-mono text-[11px] text-amber-800 font-tabular">
-                    Pay by {extracted.feeDeadline}
+                    Pay by {feeDeadline.trim() || extracted?.feeDeadline}
                   </span>
                 )}
               </div>
@@ -1210,6 +1242,45 @@ export function UploadApplicantCopyModal({
                     )
                   )}
                 </label>
+
+                {docType === 'applicant_unpaid' && (
+                  <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 sm:col-span-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-950">
+                        Payment Method &amp; SMS Steps (saved to job details)
+                      </span>
+                      <span className="text-[11px] font-medium text-amber-800">
+                        {extracted?.paymentInstruction
+                          ? 'Extracted from PDF — verify before saving'
+                          : 'Paste from unpaid copy bottom if absent'}
+                      </span>
+                    </div>
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-semibold text-slate-700">
+                        Fee Payment Deadline (from PDF)
+                      </span>
+                      <input
+                        type="text"
+                        value={feeDeadline}
+                        onChange={(e) => setFeeDeadline(e.target.value)}
+                        placeholder="e.g., 2026-12-22 20:30:56"
+                        className="w-full rounded-xl border border-amber-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-semibold text-slate-700">
+                        Payment Instructions / SMS Format
+                      </span>
+                      <textarea
+                        rows={4}
+                        value={paymentInstruction}
+                        onChange={(e) => setPaymentInstruction(e.target.value)}
+                        placeholder={'Your User ID: HYUMZABR, pay within 2026-12-22 20:30:56 by Teletalk prepaid SMS.\n1st - SMS Format: ACC <space> <User ID> and send SMS to 16222\n[Example : ACC HYUMZABR]. 1st-SMS Reply: Returns a PIN (8 Digits)\n2nd - SMS Format: ACC <space> <YES> <space> <PIN> and send SMS to 16222'}
+                        className="w-full rounded-xl border border-amber-200 bg-white px-3 py-2 font-mono text-[11px] leading-relaxed text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                      />
+                    </label>
+                  </div>
+                )}
               </div>
 
               {/* Google Drive destination preview */}

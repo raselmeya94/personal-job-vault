@@ -51,6 +51,11 @@ import {
   validateJobCrossCheck,
 } from '../lib/deadlines';
 import { parseDriveLinksFromNotes } from '../lib/googleDrive';
+import {
+  formatPaymentInstructionForDisplay,
+  parsePaymentMethodFromNotes,
+  upsertPaymentMethodInNotes,
+} from '../lib/paymentMethods';
 import { notify } from '../lib/notify';
 import { PaymentCountdown } from './PaymentCountdown';
 
@@ -126,11 +131,14 @@ export function ApplicationsLedger({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editingJob, setEditingJob] = useState<JobRecord | null>(null);
   const [previewJob, setPreviewJob] = useState<JobRecord | null>(null);
-  const [previewTab, setPreviewTab] = useState<'overview' | 'eligibility' | 'login'>('overview');
+  const [previewTab, setPreviewTab] = useState<'overview' | 'eligibility' | 'payment' | 'login'>('overview');
   useEffect(() => {
     setPreviewTab('overview');
   }, [previewJob?.id]);
   const [editTab, setEditTab] = useState<'status' | 'details'>('status');
+  const [editingFeeDeadline, setEditingFeeDeadline] = useState('');
+  const [editingPaymentSteps, setEditingPaymentSteps] = useState('');
+  const [showPaymentEditor, setShowPaymentEditor] = useState(false);
   const [saveTried, setSaveTried] = useState(false);
   const [tick, setTick] = useState(0);
 
@@ -225,9 +233,24 @@ export function ApplicationsLedger({
     setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const handleOpenEdit = (job: JobRecord, initialTab?: 'status' | 'details') => {
+  const handleOpenEdit = (
+    job: JobRecord,
+    initialTab?: 'status' | 'details',
+    focusPayment = false
+  ) => {
     const locked = isLockedExpired(job);
+    const parsedPay = parsePaymentMethodFromNotes(job.notes, job.userId, job.applicationFee);
     setEditTab(locked ? 'details' : initialTab || 'status');
+    setEditingFeeDeadline(parsedPay.feeDeadline);
+    setEditingPaymentSteps(
+      parsedPay.rawInstructions ? formatPaymentInstructionForDisplay(parsedPay.rawInstructions) : ''
+    );
+    setShowPaymentEditor(
+      focusPayment ||
+        parsedPay.hasPaymentInfo ||
+        getEffectiveStatus(job) === 'Applied - Payment Pending' ||
+        getEffectiveStatus(job) === 'Past Deadline - Needs Setup'
+    );
     setSaveTried(false);
     setEditingJob({ ...job });
   };
@@ -370,7 +393,11 @@ export function ApplicationsLedger({
       ageLimit: editingJob.ageLimit.trim(),
       applyUrl: editingJob.applyUrl.trim(),
       qualifications: editingJob.qualifications.trim(),
-      notes: editingJob.notes.trim(),
+      notes: upsertPaymentMethodInNotes(
+        editingJob.notes.trim(),
+        editingFeeDeadline,
+        editingPaymentSteps
+      ),
       // Keep status/payment/credentials untouched when editing details of a locked expired row
       status: finalStatus,
       paymentStatus: finalPayment,
@@ -1022,9 +1049,15 @@ export function ApplicationsLedger({
         const pjStatus = getEffectiveStatus(pj);
         const pjLinks = parseDriveLinksFromNotes(pj.notes);
         const pjDeadline = getDeadlineInfo(pj.endDate);
+        const pjPayment = parsePaymentMethodFromNotes(pj.notes, pj.userId, pj.applicationFee);
+        const pjPayWindow =
+          pjStatus === 'Applied - Payment Pending' && hasConfirmedApplicationProof(pj)
+            ? getPaymentWindowInfo(pj)
+            : null;
         const appliedMs = parseAppliedTimestampMs(pj.appliedAt);
         const isPaid = pj.paymentStatus === 'Paid' || pjStatus === 'Paid & Confirmed' || pjStatus === 'Admit Card Ready';
         const isApplied = appliedMs !== null || isPaid || pjStatus === 'Applied - Payment Pending';
+        const isPendingPay = !isPaid && (pjStatus === 'Applied - Payment Pending' || pj.paymentStatus === 'Pending');
         const [cDate, cTime] = formatScheduleDisplay(pj.endDate).split(' · ');
         const steps: Array<{ label: string; sub: string; done: boolean; bar: string }> = [
           {
@@ -1125,23 +1158,32 @@ export function ApplicationsLedger({
                 ))}
               </div>
 
-              <div className="flex shrink-0 items-center gap-2 px-6 pt-4">
+              <div className="flex shrink-0 flex-wrap items-center gap-2 px-6 pt-4">
                 {([
                   ['overview', 'Overview'],
                   ['eligibility', 'Eligibility'],
+                  ['payment', 'Payment method'],
                   ['login', 'Login info'],
                 ] as const).map(([key, label]) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => setPreviewTab(key)}
-                    className={`rounded-xl px-4 py-2 text-sm font-semibold transition-all ${
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition-all ${
                       previewTab === key
                         ? 'bg-gradient-to-r from-teal-600 to-teal-500 text-white shadow-md shadow-teal-600/25'
                         : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 hover:text-slate-900'
                     }`}
                   >
                     {label}
+                    {key === 'payment' && isPendingPay && (
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          previewTab === 'payment' ? 'bg-amber-200' : 'bg-amber-500'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
                   </button>
                 ))}
               </div>
@@ -1165,7 +1207,18 @@ export function ApplicationsLedger({
                       {infoRows.map(([label, value]) => (
                         <div key={label} className="flex flex-wrap items-baseline gap-x-3 py-2.5 text-sm">
                           <dt className="w-32 shrink-0 font-bold text-slate-800">{label}</dt>
-                          <dd className="min-w-0 break-words text-slate-600">{value?.trim() || '—'}</dd>
+                          <dd className="min-w-0 flex-1 break-words text-slate-600">
+                            <span>{value?.trim() || '—'}</span>
+                            {label === 'Payment' && (isPendingPay || pjPayment.hasPaymentInfo) && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewTab('payment')}
+                                className="ml-2.5 text-xs font-semibold text-teal-700 underline-offset-2 hover:text-teal-800 hover:underline"
+                              >
+                                View payment method
+                              </button>
+                            )}
+                          </dd>
                         </div>
                       ))}
                     </dl>
@@ -1176,6 +1229,196 @@ export function ApplicationsLedger({
                   <p className="whitespace-pre-wrap rounded-2xl border border-slate-200 border-l-4 border-l-teal-400 bg-white px-5 py-4 text-sm leading-relaxed text-slate-700 shadow-sm">
                     {pj.qualifications?.trim() || 'No qualification details saved for this post.'}
                   </p>
+                )}
+
+                {previewTab === 'payment' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                            <Banknote className="h-4 w-4 text-teal-600" />
+                            {pjPayment.detectedMethod || 'Payment Method'}
+                          </span>
+                          {pjPayment.detectedShortcode && (
+                            <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-800">
+                              SMS to {pjPayment.detectedShortcode}
+                            </span>
+                          )}
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                              isPaid
+                                ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200'
+                                : isPendingPay
+                                  ? 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200'
+                                  : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {isPaid ? 'Paid' : pj.paymentStatus || 'Unpaid'}
+                          </span>
+                        </div>
+                        {pjPayment.feeDeadline && (
+                          <p className="font-mono text-xs text-slate-600">
+                            Pay within: <strong className="text-slate-900">{pjPayment.feeDeadline}</strong>
+                          </p>
+                        )}
+                        {pj.applicationFee && (
+                          <p className="text-xs text-slate-500">Fee: {pj.applicationFee}</p>
+                        )}
+                      </div>
+                      {pjPayWindow && <PaymentCountdown info={pjPayWindow} />}
+                    </div>
+
+                    {pjPayment.hasPaymentInfo ? (
+                      <>
+                        {pjPayment.intro && (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs leading-relaxed text-amber-950">
+                            {pjPayment.intro}
+                          </div>
+                        )}
+
+                        {pjPayment.smsSteps.length > 0 && (
+                          <div className="space-y-2.5">
+                            {pjPayment.smsSteps.map((step, idx) => (
+                              <div
+                                key={`${step.label}-${idx}`}
+                                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="inline-flex h-6 items-center rounded-md bg-teal-700 px-2 text-[11px] font-bold text-white">
+                                      {step.label}
+                                    </span>
+                                    {step.shortcode && (
+                                      <span className="text-xs font-medium text-slate-500">
+                                        Send to <strong className="font-mono text-slate-900">{step.shortcode}</strong>
+                                      </span>
+                                    )}
+                                  </div>
+                                  {step.copyText && (
+                                    <button
+                                      type="button"
+                                      onClick={() => copyValue(`${pj.id}-sms-${idx}`, step.copyText)}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-100"
+                                    >
+                                      {copiedKey === `${pj.id}-sms-${idx}` ? (
+                                        <>
+                                          <Check className="h-3.5 w-3.5 text-emerald-700" />
+                                          Copied
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="h-3.5 w-3.5" />
+                                          Copy SMS
+                                        </>
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+
+                                <p className="mt-2.5 text-xs text-slate-600">
+                                  <span className="font-semibold text-slate-800">Format:</span>{' '}
+                                  <span className="font-mono text-slate-900">{step.format}</span>
+                                </p>
+
+                                {step.copyText && (
+                                  <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-sm font-bold text-slate-900">
+                                    {step.copyText}
+                                  </div>
+                                )}
+
+                                {step.reply && (
+                                  <p className="mt-2 text-xs text-slate-500">
+                                    <span className="font-semibold text-slate-700">Reply:</span> {step.reply}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {pjPayment.rawInstructions && (
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                Stored instructions
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyValue(
+                                      `${pj.id}-pay-all`,
+                                      formatPaymentInstructionForDisplay(pjPayment.rawInstructions)
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                >
+                                  {copiedKey === `${pj.id}-pay-all` ? (
+                                    <Check className="h-3 w-3 text-emerald-700" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  {copiedKey === `${pj.id}-pay-all` ? 'Copied' : 'Copy all'}
+                                </button>
+                                {!isLockedExpired(pj) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPreviewJob(null);
+                                      handleOpenEdit(pj, 'status', true);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-white px-2 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-50"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    Edit steps
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-700">
+                              {formatPaymentInstructionForDisplay(pjPayment.rawInstructions)}
+                            </pre>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-5 py-6 text-center">
+                        <p className="text-sm font-semibold text-slate-800">
+                          No payment steps saved yet
+                        </p>
+                        <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-slate-500">
+                          Upload the Unpaid Applicant Copy PDF to extract the fee deadline and Teletalk SMS instructions automatically, or paste them manually.
+                        </p>
+                        {!isLockedExpired(pj) && (
+                          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPreviewJob(null);
+                                onOpenUploadCopy(pj);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                            >
+                              <FileUp className="h-3.5 w-3.5" />
+                              Upload Unpaid PDF
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPreviewJob(null);
+                                handleOpenEdit(pj, 'status', true);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Add manually
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {previewTab === 'login' && (
@@ -1667,6 +1910,53 @@ export function ApplicationsLedger({
                       )}
                     </>
                   )}
+
+                  <div className="sm:col-span-2 rounded-xl border border-amber-200 bg-amber-50/40 p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-bold text-amber-950">
+                        <Banknote className="h-3.5 w-3.5 text-amber-700" />
+                        Payment Method &amp; SMS Steps
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowPaymentEditor((v) => !v)}
+                        className="text-[11px] font-semibold text-teal-700 hover:text-teal-900"
+                      >
+                        {showPaymentEditor ? 'Hide' : 'Edit payment steps'}
+                      </button>
+                    </div>
+                    {showPaymentEditor && (
+                      <div className="mt-3 space-y-2.5">
+                        <label className="block">
+                          <span className="mb-1 block text-[11px] font-semibold text-slate-700">
+                            Fee Payment Deadline (from PDF)
+                          </span>
+                          <input
+                            type="text"
+                            value={editingFeeDeadline}
+                            onChange={(e) => setEditingFeeDeadline(e.target.value)}
+                            placeholder="e.g., 2026-12-22 20:30:56"
+                            className="w-full rounded-xl border border-amber-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-[11px] font-semibold text-slate-700">
+                            Payment Instructions / SMS Format
+                          </span>
+                          <textarea
+                            rows={4}
+                            value={editingPaymentSteps}
+                            onChange={(e) => setEditingPaymentSteps(e.target.value)}
+                            placeholder={'Your User ID: HYUMZABR, pay within 2026-12-22 20:30:56 by Teletalk prepaid SMS.\n1st - SMS Format: ACC <space> <User ID> and send SMS to 16222\n[Example : ACC HYUMZABR]. 1st-SMS Reply: Returns a PIN (8 Digits)\n2nd - SMS Format: ACC <space> <YES> <space> <PIN> and send SMS to 16222'}
+                            className="w-full rounded-xl border border-amber-200 bg-white px-3 py-2 font-mono text-[11px] leading-relaxed text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                          />
+                          <span className="mt-1 block text-[11px] text-slate-500">
+                            Paste directly from the unpaid copy — shown in the Payment method tab with copyable SMS steps.
+                          </span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
 
                   <label className="block sm:col-span-2">
                     <span className="mb-1.5 block text-xs font-semibold text-slate-700">

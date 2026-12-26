@@ -69,7 +69,7 @@ function buildManifest(options: ExtensionBuildOptions) {
   const manifest: Record<string, any> = {
     manifest_version: 3,
     name: 'JobVault — Personal Job Tracker',
-    version: '1.9.0',
+    version: '1.9.2',
     description:
       'Personal job vault mini-app: sign in with Google to auto-create your own Sheet, 2-stage background circular extraction, quick Applicant Copy / Admit Card Drive upload with auto stage upgrade, autofill portals, admit-card keys, and 72-hour unpaid payment alerts.',
     permissions: [
@@ -1403,22 +1403,32 @@ function evaluateRowAlert(row, nowMs) {
   const postName = String(row[2] || 'Job application');
   const endDate = String(row[8] || '').trim();
   const applyUrl = String(row[12] || '').trim();
-  const status = String(row[13] || 'Studying');
-  const paymentStatus = String(row[14] || 'Unpaid');
+  const status = String(row[13] || 'Studying').trim();
+  const statusLower = status.toLowerCase();
+  const paymentStatus = String(row[14] || 'Unpaid').trim();
+  const paymentLower = paymentStatus.toLowerCase();
+  const passwordRaw = String(row[17] || '').trim();
+  const hasRealPassword = Boolean(passwordRaw) && !/^(n\\/?a|none|-+)$/i.test(passwordRaw);
+  const notes = String(row[18] || '');
+  const hasPaidDoc = /^(?:Applicant Copy \\(Paid\\)|Admit Card):\\s*https:\\/\\/drive\\.google\\.com\\//im.test(notes);
   const updatedAt = String(row[19] || '').trim();
   const appliedAt = String(row[20] || '').trim();
 
+  const alreadyPaidOrClosed =
+    paymentLower === 'paid' ||
+    hasPaidDoc ||
+    hasRealPassword ||
+    statusLower === 'past deadline - needs setup' ||
+    statusLower === 'paid & confirmed' ||
+    statusLower === 'admit card ready' ||
+    statusLower === 'exam done' ||
+    statusLower === 'expired';
+
   if (
-    paymentStatus !== 'Paid' &&
-    status !== 'Past Deadline - Needs Setup' &&
-    status !== 'Paid & Confirmed' &&
-    status !== 'Admit Card Ready' &&
-    status !== 'Exam Done' &&
-    status !== 'Expired' &&
-    (status === 'Applied - Payment Pending' || paymentStatus === 'Pending' || Boolean(appliedAt))
+    !alreadyPaidOrClosed &&
+    (statusLower === 'applied - payment pending' || paymentLower === 'pending' || Boolean(appliedAt))
   ) {
     const userId = String(row[16] || '').trim();
-    const notes = String(row[18] || '');
     const hasProof =
       Boolean(userId) ||
       /^(?:Applicant Copy \\((?:Unpaid|Paid)\\)|Application Document|Admit Card):\\s*https:\\/\\/drive\\.google\\.com\\//im.test(notes);
@@ -1467,7 +1477,7 @@ function evaluateRowAlert(row, nowMs) {
     }
   }
 
-  if (status === 'Studying' && endDate) {
+  if (statusLower === 'studying' && endDate) {
     const dl = getDeadlineStatusBst(endDate, nowMs);
     if (dl && !dl.expired && dl.daysLeft <= 3) {
       const repeatEveryMs =
@@ -1513,23 +1523,18 @@ async function fetchLatestRowsIfSignedIn(config) {
   if (!res.ok) return null;
   const data = await res.json();
   const rows = Array.isArray(data.values) ? data.values.filter((r) => r && r.length) : [];
-  await setStorage({ jobvaultCachedJobs: rows });
+  await setStorage({ jobvaultCachedJobs: rows, jobvaultCachedJobsAt: Date.now() });
   return rows;
 }
 
-async function checkAlerts(forceNotify = false) {
+async function evaluateAndNotify(rows, config, { forceNotify = false, allowDesktopNotify = true } = {}) {
   const store = await getStorage([
-    'jobvaultConfig',
-    'jobvaultCachedJobs',
     'jobvaultNotifiedAt',
+    'jobvaultActiveAlertNotifs',
     'jobvaultNotifTargets',
     'jobvaultAlertPrefs',
   ]);
-  const config = store.jobvaultConfig || {};
   const prefs = store.jobvaultAlertPrefs || { enabled: true, intervalMinutes: 30 };
-
-  const liveRows = await fetchLatestRowsIfSignedIn(config);
-  const rows = liveRows || store.jobvaultCachedJobs || [];
   const nowMs = Date.now();
 
   const alerts = [];
@@ -1540,18 +1545,49 @@ async function checkAlerts(forceNotify = false) {
 
   updateBadge(alerts);
 
-  if (prefs.enabled === false && !forceNotify) {
+  const notifiedAt = { ...(store.jobvaultNotifiedAt || {}) };
+  const activeNotifs = { ...(store.jobvaultActiveAlertNotifs || {}) };
+  const targets = { ...(store.jobvaultNotifTargets || {}) };
+  const activeKeys = new Set(alerts.map((a) => a.key));
+
+  // Clear notifications & cooldown history for alerts that are resolved (e.g. already paid).
+  for (const oldKey of Object.keys(activeNotifs)) {
+    if (!activeKeys.has(oldKey)) {
+      const oldNotifId = activeNotifs[oldKey];
+      if (oldNotifId) {
+        try { chrome.notifications.clear(oldNotifId); } catch (_) {}
+        delete targets[oldNotifId];
+      }
+      delete activeNotifs[oldKey];
+      delete notifiedAt[oldKey];
+    }
+  }
+  for (const oldKey of Object.keys(notifiedAt)) {
+    if (!activeKeys.has(oldKey)) {
+      delete notifiedAt[oldKey];
+    }
+  }
+
+  if (!allowDesktopNotify || (prefs.enabled === false && !forceNotify)) {
+    await setStorage({
+      jobvaultNotifiedAt: notifiedAt,
+      jobvaultActiveAlertNotifs: activeNotifs,
+      jobvaultNotifTargets: targets,
+    });
     return { alertCount: alerts.length, notified: 0 };
   }
 
-  const notifiedAt = store.jobvaultNotifiedAt || {};
-  const targets = store.jobvaultNotifTargets || {};
   let notifiedCount = 0;
 
   for (const alert of alerts) {
     const lastTs = Number(notifiedAt[alert.key] || 0);
     if (!forceNotify && nowMs - lastTs < alert.repeatEveryMs) {
       continue;
+    }
+    const prevNotifId = activeNotifs[alert.key];
+    if (prevNotifId) {
+      try { chrome.notifications.clear(prevNotifId); } catch (_) {}
+      delete targets[prevNotifId];
     }
     const notifId = 'jv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     const fallbackSheetUrl = config.spreadsheetId
@@ -1570,12 +1606,36 @@ async function checkAlerts(forceNotify = false) {
     });
 
     notifiedAt[alert.key] = nowMs;
+    activeNotifs[alert.key] = notifId;
     notifiedCount += 1;
     if (notifiedCount >= 3 && !forceNotify) break;
   }
 
-  await setStorage({ jobvaultNotifiedAt: notifiedAt, jobvaultNotifTargets: targets });
+  await setStorage({
+    jobvaultNotifiedAt: notifiedAt,
+    jobvaultActiveAlertNotifs: activeNotifs,
+    jobvaultNotifTargets: targets,
+  });
   return { alertCount: alerts.length, notified: notifiedCount };
+}
+
+async function checkAlerts(forceNotify = false) {
+  const store = await getStorage(['jobvaultConfig', 'jobvaultCachedJobsAt']);
+  const config = store.jobvaultConfig || {};
+
+  const liveRows = await fetchLatestRowsIfSignedIn(config);
+  const nowMs = Date.now();
+  const cacheAgeMs = store.jobvaultCachedJobsAt ? nowMs - Number(store.jobvaultCachedJobsAt) : Infinity;
+
+  // Never fire payment/deadline alerts from stale cached rows when the live Sheet could not be verified.
+  if (!liveRows) {
+    if (cacheAgeMs > 2 * 60 * 60 * 1000) {
+      updateBadge([]);
+    }
+    return { alertCount: 0, notified: 0, stale: true };
+  }
+
+  return evaluateAndNotify(liveRows, config, { forceNotify, allowDesktopNotify: true });
 }
 
 async function scheduleAlarm() {
@@ -1619,7 +1679,9 @@ chrome.notifications.onClicked.addListener(async (notifId) => {
 });
 
 chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
-  if (message?.type !== 'JOBVAULT_CONNECT_SESSION') {
+  const isConnect = message?.type === 'JOBVAULT_CONNECT_SESSION';
+  const isSync = message?.type === 'JOBVAULT_SYNC_ROWS';
+  if (!isConnect && !isSync) {
     return false;
   }
   getStorage(['jobvaultConfig', 'jobvaultAccountSheets', 'jobvaultAi']).then(async (store) => {
@@ -1632,20 +1694,23 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
         sendResponse({ ok: false, error: 'Origin mismatch.' });
         return;
       }
+
       const token = String(message.accessToken || '').trim();
-      if (!token || token.length < 20) {
+      const email = String(message.email || '').trim();
+      if (isConnect && (!token || token.length < 20)) {
         sendResponse({ ok: false, error: 'Missing Google sign-in token.' });
         return;
       }
-      const expiresIn = Math.max(60, Number(message.expiresIn || 3500) - 60);
-      const email = String(message.email || '').trim();
-      await setStorage({
-        jobvaultAuthSession: {
-          accessToken: token,
-          expiresAt: Date.now() + expiresIn * 1000,
-          email,
-        },
-      });
+      if (token && token.length >= 20) {
+        const expiresIn = Math.max(60, Number(message.expiresIn || 3500) - 60);
+        await setStorage({
+          jobvaultAuthSession: {
+            accessToken: token,
+            expiresAt: Date.now() + expiresIn * 1000,
+            email,
+          },
+        });
+      }
 
       const nextConfig = { ...cfg, apiBaseUrl: allowedBase };
       const accountSheets = store.jobvaultAccountSheets || {};
@@ -1661,11 +1726,12 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
         if (email) accountSheets[email] = sid;
       }
       await setStorage({ jobvaultConfig: nextConfig, jobvaultAccountSheets: accountSheets });
+
       const ownAi = store.jobvaultAi || {};
       const webAi = message.ai;
       if (webAi && (webAi.provider === 'gemini' || webAi.provider === 'groq')
         && (webAi.gemini?.apiKey || webAi.groq?.apiKey)
-        && !(ownAi.gemini?.apiKey || ownAi.groq?.apiKey)) {
+        && (isConnect ? !(ownAi.gemini?.apiKey || ownAi.groq?.apiKey) : !(ownAi.gemini?.apiKey || ownAi.groq?.apiKey))) {
         await setStorage({
           jobvaultAi: {
             provider: webAi.provider,
@@ -1674,10 +1740,19 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
           },
         });
       }
-      checkAlerts(false);
-      sendResponse({ ok: true });
+
+      if (Array.isArray(message.rows)) {
+        const cleanRows = message.rows.filter((r) => Array.isArray(r) && r.length > 0);
+        await setStorage({ jobvaultCachedJobs: cleanRows, jobvaultCachedJobsAt: Date.now() });
+        // Immediately clear resolved OS notifications & refresh badge without popping new alerts mid-edit.
+        await evaluateAndNotify(cleanRows, nextConfig, { forceNotify: false, allowDesktopNotify: false });
+      } else {
+        checkAlerts(false);
+      }
+
+      sendResponse({ ok: true, synced: Array.isArray(message.rows) });
     } catch (err) {
-      sendResponse({ ok: false, error: err?.message || 'Failed to save session.' });
+      sendResponse({ ok: false, error: err?.message || 'Failed to sync with extension.' });
     }
   });
   return true;
@@ -2783,7 +2858,7 @@ async function loadJobs() {
   const data = await apiFetch(SHEETS_API + '/' + encodeURIComponent(config.spreadsheetId) + '/values/' + range);
   const rows = Array.isArray(data.values) ? data.values : [];
   loadedJobs = rows.map((row, i) => ({ row, rowNumber: i + 2 })).filter((x) => x.row?.length);
-  await setStorage({ jobvaultCachedJobs: loadedJobs.map((x) => x.row) });
+  await setStorage({ jobvaultCachedJobs: loadedJobs.map((x) => x.row), jobvaultCachedJobsAt: Date.now() });
 
   const sel = $('jobSelect');
   const docSel = $('docJobSelect');
@@ -3584,18 +3659,72 @@ function suggestDocStage(docType, row) {
   return { status: currStatus === 'Studying' ? 'Applied - Payment Pending' : currStatus, payment: currPay === 'Unpaid' ? 'Pending' : currPay };
 }
 
+function formatPaymentSmsForSheet(raw) {
+  return String(raw || '')
+    .split(/\\r?\\n|\\s*\\|\\s*/)
+    .map((s) => s.replace(/\\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' | ');
+}
+
+const KNOWN_EXT_NOTE_PREFIXES = new Set([
+  'drive folder',
+  'applicant copy (unpaid)',
+  'applicant copy (paid)',
+  'admit card',
+  'application document',
+  'fee deadline',
+  'payment sms',
+  'exam info',
+  'user id corrected',
+]);
+
+function getExtNotePrefix(line) {
+  const idx = line.indexOf(':');
+  if (idx <= 0) return null;
+  const cand = line.slice(0, idx).trim().toLowerCase();
+  return KNOWN_EXT_NOTE_PREFIXES.has(cand) ? cand : null;
+}
+
 function mergeDriveNotes(existingNotes, updates) {
   const existingLines = String(existingNotes || '').split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);
-  const validUpdates = updates.filter((u) => u.prefix && u.value);
+  const validUpdates = updates
+    .map((u) => {
+      const prefix = String(u.prefix || '').trim();
+      const rawVal = String(u.value || '').trim();
+      const value = prefix.toLowerCase() === 'payment sms' ? formatPaymentSmsForSheet(rawVal) : rawVal;
+      return { prefix, value };
+    })
+    .filter((u) => u.prefix && u.value);
   const prefixes = new Set(validUpdates.map((u) => u.prefix.toLowerCase()));
-  const kept = existingLines.filter((line) => {
-    const low = line.toLowerCase();
-    for (const p of prefixes) {
-      if (low.startsWith(p + ':')) return false;
+  const kept = [];
+  let skipPaymentCont = false;
+  for (const line of existingLines) {
+    const matched = getExtNotePrefix(line);
+    if (matched) {
+      if (prefixes.has(matched)) {
+        skipPaymentCont = matched === 'payment sms';
+        continue;
+      }
+      skipPaymentCont = false;
+      kept.push(line);
+      continue;
     }
-    return true;
-  });
-  return [...kept, ...validUpdates.map((u) => u.prefix + ': ' + String(u.value).trim())].join('\\n');
+    if (skipPaymentCont) {
+      if (/^https:\\/\\/drive\\.google\\.com\\//i.test(line)) {
+        skipPaymentCont = false;
+        kept.push(line);
+      }
+      continue;
+    }
+    const low = line.toLowerCase();
+    let drop = false;
+    for (const p of prefixes) {
+      if (low.startsWith(p + ':')) { drop = true; break; }
+    }
+    if (!drop) kept.push(line);
+  }
+  return [...kept, ...validUpdates.map((u) => u.prefix + ': ' + u.value)].join('\\n');
 }
 
 async function findOrCreateDriveFolder(folderName, parentId) {
@@ -5230,7 +5359,7 @@ async function init() {
         { method: 'PUT', body: JSON.stringify({ values: [updatedRow] }) }
       );
       item.row = updatedRow;
-      await setStorage({ jobvaultCachedJobs: loadedJobs.map((x) => x.row) });
+      await setStorage({ jobvaultCachedJobs: loadedJobs.map((x) => x.row), jobvaultCachedJobsAt: Date.now() });
       updateStatsAndAlerts();
       if (autoPromoteKeyPaid) {
         $('keyStatus').value = updatedRow[13];
@@ -5319,7 +5448,7 @@ document.addEventListener('DOMContentLoaded', init);
 
 function buildReadme(options: ExtensionBuildOptions): string {
   const dedicated = (options.chromeExtensionClientId || '').trim();
-  return `# JobVault Chrome Extension (v1.9.0)
+  return `# JobVault Chrome Extension (v1.9.2)
 
 Manifest V3 Chrome extension with built-in Google Sign-In, automatic personal Google Sheet creation, 2-stage background circular PDF extraction matching the web app, quick Applicant Copy / Admit Card upload into Google Drive (\`JobVault Documents/{Job Title}/\`) with automatic stage upgrade & 72h timer start/stop, multi-select batch save with persistent Saved badges, portal autofill, admit-card key storage, and recurring 72-hour unpaid payment notifications.
 

@@ -290,7 +290,7 @@ export async function ensureProfileTab(token: string, meta: SheetMetadata): Prom
   };
 }
 
-function recordToRow(job: JobRecord): string[] {
+export function recordToRow(job: JobRecord): string[] {
   return [
     job.id,
     job.organization,
