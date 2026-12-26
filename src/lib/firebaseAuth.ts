@@ -24,14 +24,14 @@ provider.setCustomParameters({ prompt: 'select_account' });
 
 let isSigningIn = false;
 
-// Google access tokens live ~60 min. Kept in sessionStorage (this tab only, cleared when the
-// tab/browser closes) so a page refresh does not force a new Google sign-in.
+// Google OAuth access tokens expire after ~60 min (hard Google limit for client-side OAuth).
+// Kept in localStorage until expiry so opening a new tab within the hour does not log you out.
 const TOKEN_KEY = 'jobvault_google_token';
 const TOKEN_TTL_MS = 55 * 60 * 1000;
 
 let cachedAccessToken: string | null = (() => {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || 'null');
+    const saved = JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null');
     return saved && saved.expiresAt > Date.now() ? (saved.token as string) : null;
   } catch {
     return null;
@@ -42,8 +42,9 @@ export function rememberToken(token: string | null) {
   cachedAccessToken = token;
   try {
     if (token) {
-      sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ token, expiresAt: Date.now() + TOKEN_TTL_MS }));
+      localStorage.setItem(TOKEN_KEY, JSON.stringify({ token, expiresAt: Date.now() + TOKEN_TTL_MS }));
     } else {
+      localStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(TOKEN_KEY);
     }
   } catch {

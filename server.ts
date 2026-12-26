@@ -362,8 +362,12 @@ async function verifyBearerToken(req: Request, res: Response, next: NextFunction
   try {
     const infoRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(token)}`);
     if (!infoRes.ok) {
-      verifiedTokens.delete(token);
-      res.status(401).json({ error: 'Your Google session expired. Please sign in again.' });
+      if (infoRes.status === 400 || infoRes.status === 401) {
+        verifiedTokens.delete(token);
+        res.status(401).json({ error: 'Your Google session expired. Please sign in again.' });
+        return;
+      }
+      res.status(503).json({ error: 'Could not verify your Google session right now. Please try again in a moment.' });
       return;
     }
     const info = (await infoRes.json()) as { expires_in?: string; email?: string };
@@ -919,7 +923,7 @@ async function runAi(
 
 const TELETALK_ORIGIN = 'https://alljobs.teletalk.com.bd';
 const TELETALK_MEDIA = `${TELETALK_ORIGIN}/media`;
-const GOV_JOBS_CACHE_TTL_MS = 3 * 60_000;
+const GOV_JOBS_CACHE_TTL_MS = 12 * 60 * 60_000;
 const govJobsCache = new Map<string, { value: unknown; expiresAt: number }>();
 
 function teletalkMediaUrl(relPath: unknown): string {
@@ -943,13 +947,15 @@ function safeHttpUrl(raw: unknown): string {
   }
 }
 
-async function fetchTeletalkJson(apiPath: string): Promise<any> {
+async function fetchTeletalkJson(apiPath: string, bypassCache = false): Promise<any> {
   if (!apiPath.startsWith('/api/v1/')) {
     throw new Error('Unsupported Teletalk path.');
   }
   const url = `${TELETALK_ORIGIN}${apiPath}`;
-  const cached = govJobsCache.get(url);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  if (!bypassCache) {
+    const cached = govJobsCache.get(url);
+    if (cached && cached.expiresAt > Date.now()) return cached.value;
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 25000);
@@ -1052,9 +1058,11 @@ async function startServer() {
     try {
       const search = String(req.query.search || '').trim().slice(0, 80);
       const orgId = Number(req.query.orgId) || 0;
+      const bypassCache = req.query.refresh === '1';
       if (orgId > 0) {
         const json = await fetchTeletalkJson(
-          `/api/v1/govt-jobs/list?orgId=${orgId}&skipLimit=YES`
+          `/api/v1/govt-jobs/list?orgId=${orgId}&skipLimit=YES`,
+          bypassCache
         );
         const posts = (Array.isArray(json?.govtJobs) ? json.govtJobs : [])
           .map(mapGovPost)
@@ -1073,7 +1081,7 @@ async function startServer() {
             page: String(page),
             limit: '20',
           });
-          const json = await fetchTeletalkJson(`/api/v1/published-jobs/search?${qs}`);
+          const json = await fetchTeletalkJson(`/api/v1/published-jobs/search?${qs}`, bypassCache);
           const batch = Array.isArray(json?.govtJobs) ? json.govtJobs : [];
           total = Number(json?.count) || batch.length;
           posts.push(...batch.map(mapGovPost).filter((job: { id: number }) => job.id > 0));
@@ -1088,7 +1096,7 @@ async function startServer() {
       let page = 1;
       let total = Infinity;
       while (orgs.length < total && page <= 12) {
-        const json = await fetchTeletalkJson(`/api/v1/govt-jobs/org-list?page=${page}&limit=20`);
+        const json = await fetchTeletalkJson(`/api/v1/govt-jobs/org-list?page=${page}&limit=20`, bypassCache);
         const batch = Array.isArray(json?.govtOrgJobs) ? json.govtOrgJobs : [];
         total = Number(json?.count) || batch.length;
         orgs.push(...batch.map(mapGovOrg).filter((org: { id: number }) => org.id > 0));
@@ -1098,7 +1106,8 @@ async function startServer() {
 
       const published: ReturnType<typeof mapGovPost>[] = [];
       const firstJobs = await fetchTeletalkJson(
-        '/api/v1/published-jobs/search?searchKeyword=&page=1&limit=20'
+        '/api/v1/published-jobs/search?searchKeyword=&page=1&limit=20',
+        bypassCache
       );
       const firstBatch = Array.isArray(firstJobs?.govtJobs) ? firstJobs.govtJobs : [];
       published.push(...firstBatch.map(mapGovPost).filter((job: { id: number }) => job.id > 0));
@@ -1110,7 +1119,7 @@ async function startServer() {
         for (let p = start; p < start + 4 && p <= lastPage; p++) pageNos.push(p);
         const pages = await Promise.all(
           pageNos.map((p) =>
-            fetchTeletalkJson(`/api/v1/published-jobs/search?searchKeyword=&page=${p}&limit=20`)
+            fetchTeletalkJson(`/api/v1/published-jobs/search?searchKeyword=&page=${p}&limit=20`, bypassCache)
           )
         );
         for (const json of pages) {

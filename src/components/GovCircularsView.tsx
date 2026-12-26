@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Briefcase,
@@ -26,19 +26,87 @@ interface GovCircularsViewProps {
   onAuthExpired: () => void;
 }
 
+const GOV_CACHE_KEY = 'jobvault.govCircularsCache.v1';
+
+interface GovCircularsCache {
+  dateKey: string;
+  syncedAt: number;
+  orgs: GovJobOrgSummary[];
+  posts: GovJobPostSummary[];
+}
+
+function getBstDateKey(ms = Date.now()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Dhaka',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(ms));
+}
+
+function readGovCache(): GovCircularsCache | null {
+  try {
+    const raw = window.localStorage.getItem(GOV_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GovCircularsCache>;
+    if (
+      typeof parsed?.dateKey !== 'string' ||
+      typeof parsed?.syncedAt !== 'number' ||
+      !Array.isArray(parsed?.orgs) ||
+      !Array.isArray(parsed?.posts)
+    ) {
+      return null;
+    }
+    return parsed as GovCircularsCache;
+  } catch {
+    return null;
+  }
+}
+
+function writeGovCache(orgs: GovJobOrgSummary[], posts: GovJobPostSummary[]): GovCircularsCache {
+  const entry: GovCircularsCache = {
+    dateKey: getBstDateKey(),
+    syncedAt: Date.now(),
+    orgs,
+    posts,
+  };
+  try {
+    window.localStorage.setItem(GOV_CACHE_KEY, JSON.stringify(entry));
+  } catch {
+    // ignore storage quota errors
+  }
+  return entry;
+}
+
+function formatLastSynced(syncedAt: number | null): string {
+  if (!syncedAt) return '';
+  const sameDay = getBstDateKey(syncedAt) === getBstDateKey();
+  const timeStr = new Date(syncedAt).toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Dhaka',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return sameDay ? `Synced today, ${timeStr}` : `Synced ${getBstDateKey(syncedAt)}, ${timeStr}`;
+}
+
 export function GovCircularsView({
   token,
   jobs,
   onStudyCircular,
   onAuthExpired,
 }: GovCircularsViewProps) {
+  const initialCache = useMemo(() => (typeof window !== 'undefined' ? readGovCache() : null), []);
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
-  const [orgs, setOrgs] = useState<GovJobOrgSummary[]>([]);
-  const [posts, setPosts] = useState<GovJobPostSummary[]>([]);
+  const [orgs, setOrgs] = useState<GovJobOrgSummary[]>(() => initialCache?.orgs || []);
+  const [posts, setPosts] = useState<GovJobPostSummary[]>(() => initialCache?.posts || []);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(() => initialCache?.syncedAt || null);
   const [selectedOrg, setSelectedOrg] = useState<GovJobOrgSummary | null>(null);
   const [selectedJob, setSelectedJob] = useState<GovJobDetails | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(
+    () => !(initialCache && initialCache.dateKey === getBstDateKey() && initialCache.orgs.length > 0)
+  );
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewBytes, setPreviewBytes] = useState<Uint8Array | null>(null);
@@ -47,6 +115,7 @@ export function GovCircularsView({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewPageCount, setPreviewPageCount] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
+  const forceRefreshRef = useRef(false);
   const [nowTick, setNowTick] = useState(0);
   const [sortBy, setSortBy] = useState('default');
 
@@ -62,6 +131,24 @@ export function GovCircularsView({
 
   useEffect(() => {
     let cancelled = false;
+    const isDefaultList = !search && !selectedOrg;
+    const isManualRefresh = forceRefreshRef.current;
+    forceRefreshRef.current = false;
+
+    if (isDefaultList && !isManualRefresh) {
+      const cached = readGovCache();
+      if (cached && cached.dateKey === getBstDateKey() && cached.orgs.length > 0) {
+        setOrgs(cached.orgs);
+        setPosts(cached.posts);
+        setLastSyncedAt(cached.syncedAt);
+        setError(null);
+        setLoading(false);
+        return () => {
+          cancelled = true;
+        };
+      }
+    }
+
     const load = async () => {
       setLoading(true);
       setError(null);
@@ -69,6 +156,7 @@ export function GovCircularsView({
         const qs = new URLSearchParams();
         if (search) qs.set('search', search);
         else if (selectedOrg) qs.set('orgId', String(selectedOrg.id));
+        if (isManualRefresh) qs.set('refresh', '1');
         const res = await fetch(`/api/gov-circulars${qs.toString() ? `?${qs}` : ''}`, {
           headers: authHeaders,
         });
@@ -89,8 +177,13 @@ export function GovCircularsView({
         }
         if (cancelled) return;
         if (Array.isArray(json.orgs)) {
+          const nextPosts = Array.isArray(json.posts) ? json.posts : [];
           setOrgs(json.orgs);
-          setPosts(Array.isArray(json.posts) ? json.posts : []);
+          setPosts(nextPosts);
+          if (isDefaultList && json.orgs.length > 0) {
+            const saved = writeGovCache(json.orgs, nextPosts);
+            setLastSyncedAt(saved.syncedAt);
+          }
         } else {
           setPosts(Array.isArray(json.posts) ? json.posts : []);
         }
@@ -229,6 +322,11 @@ export function GovCircularsView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {lastSyncedAt && (
+              <span className="text-[11px] font-medium text-slate-500">
+                {formatLastSynced(lastSyncedAt)}
+              </span>
+            )}
             <a
               href="https://alljobs.teletalk.com.bd/jobs/government"
               target="_blank"
@@ -240,7 +338,10 @@ export function GovCircularsView({
             </a>
             <button
               type="button"
-              onClick={() => setReloadTick((n) => n + 1)}
+              onClick={() => {
+                forceRefreshRef.current = true;
+                setReloadTick((n) => n + 1);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
