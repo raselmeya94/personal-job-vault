@@ -49,10 +49,12 @@ import {
 import {
   ExtractCircularView,
   createEmptyExtractSession,
+  createGovJobExtractSession,
   type ExtractSessionState,
 } from './components/ExtractCircularView';
 import { AutofillProfileView } from './components/AutofillProfileView';
 import { ExtensionStudioView } from './components/ExtensionStudioView';
+import { GovCircularsView } from './components/GovCircularsView';
 import {
   UploadApplicantCopyModal,
   type ApplicantCopySubmission,
@@ -1034,6 +1036,18 @@ export default function App() {
             loading={jobsLoading}
             onNavigate={handleNavigate}
           />
+        ) : activeTab === 'govjobs' ? (
+          token ? (
+            <GovCircularsView
+              token={token}
+              jobs={jobs}
+              onAuthExpired={handleAuthExpired}
+              onStudyCircular={(job) => {
+                setExtractSession(createGovJobExtractSession(job));
+                handleNavigate('extract');
+              }}
+            />
+          ) : null
         ) : activeTab === 'ledger' ? (
           <ApplicationsLedger
             jobs={jobs}

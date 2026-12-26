@@ -5,6 +5,7 @@ JobVault is a personal job-application tracker built mainly for Bangladesh gover
 ## Features
 
 - **Google sign-in** (Firebase Auth) with Google Sheets and Drive access.
+- **Gov Jobs** — live running government circulars from [Alljobs by Teletalk](https://alljobs.teletalk.com.bd/jobs/government). Open a post, read the circular PDF in JobVault, extract it into the ledger, then continue to apply.
 - **Extract Circular** — upload a PDF/image, paste a PDF URL, or paste text; AI (Gemini or Groq) extracts the organization, posts, grade, salary, vacancies, dates, qualifications, fees, and more.
 - **AI settings** (account menu, top right) — choose Gemini or Groq, pick a model, and add your own API key. Saved in the browser. Extraction only works after this is set up; clicking Extract without it opens AI settings.
 - **Applications Ledger** — track applications, payment status, deadlines, and admit cards. Data is stored in your own Google Sheet.
@@ -36,7 +37,7 @@ JobVault is a personal job-application tracker built mainly for Bangladesh gover
 2. Install dependencies:
 
    ```powershell
-   npm install --legacy-peer-deps
+   npm install
    ```
 
 3. Create your environment file from the example:
@@ -84,6 +85,16 @@ npx tsx server.ts
 
 The server then serves `dist/` and the API on `http://localhost:3000`.
 
+## Deploying to Vercel
+
+This app is a Vite frontend plus an Express API. `vercel.json` keeps the Vite build and sends `/api/*` to the Express server.
+
+1. Push the project to the GitHub repo connected to Vercel (`job-vault` if that is the linked repo).
+2. Import or redeploy the project on Vercel. Framework should be Vite.
+3. Add the Vercel domain to Firebase **Authorized domains**.
+
+Vercel Hobby accepts request bodies up to **4.5 MB**. Circular PDFs larger than that should be extracted from a URL, or the app should be hosted on Render (below), which already runs `server.ts` as a long-lived Node process.
+
 ## Deploying to Render
 
 `render.yaml` is included:
@@ -102,6 +113,8 @@ All endpoints except `/api/health` require `Authorization: Bearer <Google access
 | Method | Path                           | Purpose                                         |
 | ------ | ------------------------------ | ----------------------------------------------- |
 | GET    | `/api/health`                  | Health check                                    |
+| GET    | `/api/gov-circulars`           | Live Teletalk government organizations / posts  |
+| GET    | `/api/gov-circulars/:jobId`    | One government post plus circular PDF URL       |
 | POST   | `/api/preview-circular`        | Safe server-side proxy to preview a PDF URL     |
 | POST   | `/api/extract-circular`        | Extract circular data with Gemini or Groq       |
 | POST   | `/api/extract-applicant-copy`  | Read an Applicant Copy or Admit Card            |
@@ -129,4 +142,4 @@ personal-job-vault/
 - **Groq can't read a PDF** — Groq gets the first 3 PDF pages as images, so use the vision model `qwen/qwen3.8-27b`. For long or dense scanned circulars, Gemini is more reliable.
 - **Google sign-in popup blocked or unauthorized domain** — allow popups and add your domain in Firebase Authorized domains.
 - **PDF URL can't be fetched** — the portal may block servers or need login; download the PDF and use **Upload PDF** instead.
-- **Install peer-dependency errors** — use `npm install --legacy-peer-deps`.
+- **Vercel `ERESOLVE` / esbuild** — Vite 8 needs `esbuild` 0.27 or 0.28. This repo pins `esbuild@^0.28.0`; run a fresh `npm install` and push `package-lock.json`.

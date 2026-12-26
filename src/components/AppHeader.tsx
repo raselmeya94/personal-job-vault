@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Bot,
+  Briefcase,
   ChevronDown,
   Download,
   ExternalLink,
@@ -16,7 +17,7 @@ import {
 } from 'lucide-react';
 import type { SheetMetadata } from '../types';
 
-export type WorkspaceTab = 'home' | 'ledger' | 'extract' | 'profile' | 'extension';
+export type WorkspaceTab = 'home' | 'govjobs' | 'ledger' | 'extract' | 'profile' | 'extension';
 
 interface AppHeaderProps {
   activeTab: WorkspaceTab;
@@ -37,6 +38,7 @@ const NAV_ITEMS: ReadonlyArray<{
   icon: typeof Home;
 }> = [
   { key: 'home', label: 'Home', icon: Home },
+  { key: 'govjobs', label: 'Gov Jobs', icon: Briefcase },
   { key: 'ledger', label: 'Ledger', icon: ListChecks },
   { key: 'extract', label: 'Extract PDF', icon: FileUp },
   { key: 'profile', label: 'Autofill', icon: UserRound },

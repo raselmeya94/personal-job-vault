@@ -25,6 +25,16 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // PDF.js needs these tables at /pdfjs/* for Bangla/CID circulars.
+          // Copy them into dist so Vercel (and any static host) can serve them.
+          const pdfjsDir = path.resolve(__dirname, 'node_modules/pdfjs-dist');
+          for (const dir of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
+            const from = path.join(pdfjsDir, dir);
+            const to = path.join(distDir, 'pdfjs', dir);
+            if (fs.existsSync(distDir) && fs.existsSync(from)) {
+              fs.cpSync(from, to, {recursive: true, force: true});
+            }
+          }
         },
       },
     ],

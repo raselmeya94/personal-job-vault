@@ -172,6 +172,41 @@ export const APPLICATION_STATUSES: ApplicationStatus[] = [
 
 export const PAYMENT_STATUSES: PaymentStatus[] = ['Unpaid', 'Pending', 'Paid'];
 
+export interface GovJobOrgSummary {
+  id: number;
+  name: string;
+  nameBn: string;
+  shortName: string;
+  logoUrl: string;
+  website: string;
+  openings: number;
+  posts: Array<{ id: number; postName: string; postNameBn: string }>;
+}
+
+export interface GovJobPostSummary {
+  id: number;
+  jobCode: string;
+  postName: string;
+  postNameBn: string;
+  vacancies: string;
+  startDate: string;
+  endDate: string;
+  applyUrl: string;
+  orgId: number;
+  orgName: string;
+  orgNameBn: string;
+  shortName: string;
+  logoUrl: string;
+  website: string;
+}
+
+export interface GovJobDetails extends GovJobPostSummary {
+  circularRef: string;
+  ageLimit: string;
+  circularPdfUrl: string;
+  teletalkUrl: string;
+}
+
 export const APPLICATION_HEADERS = [
   'ID',
   'Organization',

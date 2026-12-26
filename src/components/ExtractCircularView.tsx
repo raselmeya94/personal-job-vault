@@ -24,6 +24,7 @@ import {
   type ApplicationStatus,
   type ExtractedCircular,
   type ExtractedPostSummary,
+  type GovJobDetails,
   type JobRecord,
   type PaymentStatus,
 } from '../types';
@@ -62,6 +63,18 @@ export interface ExtractDraftState {
   notes: string;
 }
 
+export interface GovJobExtractPrefill {
+  organization: string;
+  postName: string;
+  circularRef: string;
+  vacancies: string;
+  startDate: string;
+  endDate: string;
+  ageLimit: string;
+  applyUrl: string;
+  pdfUrl: string;
+}
+
 export interface ExtractSessionState {
   mode: ExtractInputMode;
   selectedFile: File | null;
@@ -73,6 +86,7 @@ export interface ExtractSessionState {
   savedPostIndices: number[];
   hasExtracted: boolean;
   draft: ExtractDraftState;
+  govJobPrefill: GovJobExtractPrefill | null;
 }
 
 export function createEmptyExtractDraft(): ExtractDraftState {
@@ -110,6 +124,38 @@ export function createEmptyExtractSession(initialPdfUrl = ''): ExtractSessionSta
     savedPostIndices: [],
     hasExtracted: false,
     draft: createEmptyExtractDraft(),
+    govJobPrefill: null,
+  };
+}
+
+export function createGovJobExtractSession(job: GovJobDetails): ExtractSessionState {
+  const pdfUrl = job.circularPdfUrl.trim();
+  const prefill: GovJobExtractPrefill = {
+    organization: job.orgName.trim(),
+    postName: job.postName.trim(),
+    circularRef: job.circularRef.trim(),
+    vacancies: job.vacancies.trim(),
+    startDate: job.startDate.trim(),
+    endDate: job.endDate.trim(),
+    ageLimit: job.ageLimit.trim(),
+    applyUrl: job.applyUrl.trim(),
+    pdfUrl,
+  };
+  return {
+    ...createEmptyExtractSession(pdfUrl),
+    mode: pdfUrl ? 'url' : 'upload',
+    govJobPrefill: prefill,
+    draft: {
+      ...createEmptyExtractDraft(),
+      organization: prefill.organization,
+      postName: prefill.postName,
+      circularRef: prefill.circularRef,
+      vacancies: prefill.vacancies,
+      startDate: prefill.startDate,
+      endDate: prefill.endDate,
+      ageLimit: prefill.ageLimit,
+      applyUrl: prefill.applyUrl,
+    },
   };
 }
 
@@ -190,6 +236,7 @@ export function ExtractCircularView({
     savedPostIndices,
     hasExtracted,
     draft,
+    govJobPrefill,
   } = session;
 
   const updateDraft = (
@@ -397,8 +444,19 @@ export function ExtractCircularView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, selectedFile, hasExtracted, pdfUrl]);
 
+  // Prefill from Gov Jobs / extract_url should preview immediately without waiting for extraction.
+  useEffect(() => {
+    if (mode !== 'url' || hasExtracted) return;
+    const cleaned = pdfUrl.trim();
+    if (!cleaned || !isSafeHttpUrl(cleaned) || !/\.pdf($|\?)/i.test(cleaned)) return;
+    if (previewUrlRef.current || autoLoadedUrlRef.current === cleaned) return;
+    autoLoadedUrlRef.current = cleaned;
+    void loadUrlPreview(cleaned);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, hasExtracted, pdfUrl]);
+
   const handleSelectFile = async (file: File | null) => {
-    onSessionChange((prev) => ({ ...prev, selectedFile: file }));
+    onSessionChange((prev) => ({ ...prev, selectedFile: file, govJobPrefill: null }));
     setError(null);
     setPreviewError(null);
     if (file) {
@@ -533,13 +591,24 @@ export function ExtractCircularView({
 
       const ext = json.extracted as ExtractedCircular;
       const extractedPosts = ext.additionalPosts || [];
+      const prefill = govJobPrefill;
+      const wantedPost = (prefill?.postName || '').trim().toLowerCase();
+      const matchedPost =
+        wantedPost
+          ? extractedPosts.find((post) => post.postName.trim().toLowerCase() === wantedPost) ||
+            extractedPosts.find((post) => {
+              const name = post.postName.trim().toLowerCase();
+              return Boolean(name) && (name.includes(wantedPost) || wantedPost.includes(name));
+            }) ||
+            null
+          : null;
 
       // Tell the user exactly what could NOT be read, so nothing is saved blindly
       const missing: string[] = [];
-      if (!ext.organization) missing.push('organization');
-      if (!extractedPosts.length && !ext.postName) missing.push('post name');
-      if (!ext.startDate) missing.push('application start date');
-      if (!ext.endDate) missing.push('application deadline');
+      if (!prefill?.organization && !ext.organization) missing.push('organization');
+      if (!prefill?.postName && !extractedPosts.length && !ext.postName) missing.push('post name');
+      if (!prefill?.startDate && !ext.startDate) missing.push('application start date');
+      if (!prefill?.endDate && !ext.endDate) missing.push('application deadline');
       if (missing.length >= 4) {
         notify('error', 'Nothing useful was found', 'No organization, post or dates could be read. This may not be a job circular, or the scan is too blurry. Try a clearer copy or paste the text.');
       } else if (missing.length) {
@@ -547,8 +616,9 @@ export function ExtractCircularView({
       } else {
         notify('success', 'Circular extracted', `${extractedPosts.length > 1 ? extractedPosts.length + ' posts' : 'Details'} filled in. Compare with the PDF preview before saving.`);
       }
-      const isMultiPost = extractedPosts.length > 1;
-      const extDeadline = assessCircularDeadline(ext.endDate || '');
+      const isMultiPost = extractedPosts.length > 1 && !prefill;
+      const mergedEndDate = prefill?.endDate || ext.endDate || '';
+      const extDeadline = assessCircularDeadline(mergedEndDate);
       const autoStatus: ApplicationStatus =
         extDeadline.state === 'over_72h'
           ? 'Past Deadline - Needs Setup'
@@ -577,24 +647,41 @@ export function ExtractCircularView({
       onSessionChange((prev) => ({
         ...prev,
         posts: extractedPosts,
-        selectedPostIdx: isMultiPost ? -1 : 0,
+        selectedPostIdx: prefill
+          ? matchedPost
+            ? extractedPosts.indexOf(matchedPost)
+            : -1
+          : isMultiPost
+            ? -1
+            : 0,
         checkedPostIndices: [],
         savedPostIndices: [],
         hasExtracted: true,
         draft: {
           ...prev.draft,
-          organization: ext.organization || '',
-          postName: isMultiPost ? '' : ext.postName || '',
-          circularRef: ext.circularRef || '',
-          grade: isMultiPost ? '' : ext.grade || '',
-          salary: isMultiPost ? '' : ext.salary || '',
-          vacancies: isMultiPost ? '' : ext.vacancies || '',
-          startDate: ext.startDate || '',
-          endDate: ext.endDate || '',
-          qualifications: isMultiPost ? '' : ext.qualifications || '',
-          ageLimit: ext.ageLimit || '',
-          applicationFee: ext.applicationFee || '',
-          applyUrl: ext.applyUrl || (mode === 'url' ? pdfUrl.trim() : ''),
+          organization: prefill?.organization || ext.organization || '',
+          postName: prefill?.postName || (isMultiPost ? '' : ext.postName || ''),
+          circularRef: prefill?.circularRef || ext.circularRef || '',
+          grade:
+            matchedPost?.grade ||
+            (prefill && extractedPosts.length > 1 ? '' : isMultiPost ? '' : ext.grade || ''),
+          salary:
+            matchedPost?.salary ||
+            (prefill && extractedPosts.length > 1 ? '' : isMultiPost ? '' : ext.salary || ''),
+          vacancies: prefill?.vacancies || matchedPost?.vacancies || (isMultiPost ? '' : ext.vacancies || ''),
+          startDate: prefill?.startDate || ext.startDate || '',
+          endDate: mergedEndDate,
+          qualifications:
+            matchedPost?.qualifications ||
+            (prefill && extractedPosts.length > 1 ? '' : isMultiPost ? '' : ext.qualifications || ''),
+          ageLimit: prefill?.ageLimit || ext.ageLimit || '',
+          applicationFee:
+            matchedPost?.applicationFee ||
+            (prefill && extractedPosts.length > 1 && !matchedPost ? '' : ext.applicationFee || ''),
+          applyUrl:
+            prefill?.applyUrl ||
+            ext.applyUrl ||
+            (mode === 'url' && !prefill ? pdfUrl.trim() : ''),
           notes: ext.admitCardHint || '',
           status:
             extDeadline.expired &&
@@ -919,9 +1006,9 @@ export function ExtractCircularView({
               Extract circular details
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Upload a circular PDF/image or paste a link — preview the original
-              side by side so you can cross-check dates, salary, and details
-              before saving.
+              {govJobPrefill
+                ? 'Gov Jobs already filled the known fields. Extract the circular PDF to add grade, salary, qualifications, and fee.'
+                : 'Upload a circular PDF/image or paste a link — preview the original side by side so you can cross-check dates, salary, and details before saving.'}
             </p>
           </div>
         </div>
@@ -961,7 +1048,7 @@ export function ExtractCircularView({
                 role="tab"
                 aria-selected={mode === 'upload'}
                 onClick={() => {
-                  onSessionChange((prev) => ({ ...prev, mode: 'upload' }));
+                  onSessionChange((prev) => ({ ...prev, mode: 'upload', govJobPrefill: null }));
                   setError(null);
                   setPreviewError(null);
                   if (selectedFile) handleSelectFile(selectedFile);
@@ -1001,7 +1088,7 @@ export function ExtractCircularView({
                 role="tab"
                 aria-selected={mode === 'text'}
                 onClick={() => {
-                  onSessionChange((prev) => ({ ...prev, mode: 'text' }));
+                  onSessionChange((prev) => ({ ...prev, mode: 'text', govJobPrefill: null }));
                   setError(null);
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
@@ -1066,7 +1153,15 @@ export function ExtractCircularView({
                     value={pdfUrl}
                     onChange={(e) => {
                       autoLoadedUrlRef.current = '';
-                      onSessionChange((prev) => ({ ...prev, pdfUrl: e.target.value }));
+                      const nextUrl = e.target.value;
+                      onSessionChange((prev) => ({
+                        ...prev,
+                        pdfUrl: nextUrl,
+                        govJobPrefill:
+                          prev.govJobPrefill && nextUrl.trim() === prev.govJobPrefill.pdfUrl
+                            ? prev.govJobPrefill
+                            : null,
+                      }));
                     }}
                     placeholder="https://example.gov.bd/circular-2026.pdf"
                     className="w-full flex-1 rounded-xl border-2 border-slate-200 hover:border-teal-300 px-3 py-2.5 text-sm text-slate-900 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
@@ -1363,11 +1458,15 @@ export function ExtractCircularView({
               <p className="text-xs text-slate-500">
                 {posts.length > 1 && selectedPostIdx >= 0 && posts[selectedPostIdx]
                   ? `Showing "${posts[selectedPostIdx].postName}" — verify details against the PDF preview before saving.`
-                  : posts.length > 1
-                    ? 'Select or check any position above to load its details here.'
-                    : hasExtracted
-                      ? 'Double-check Start Date & End Date against the PDF preview before saving.'
-                      : 'Extract a circular above or enter details manually.'}
+                  : govJobPrefill
+                    ? hasExtracted
+                      ? 'Gov Jobs fields stayed filled. Check PDF-only details like grade, salary, qualifications, and fee before saving.'
+                      : 'Known Gov Jobs fields are filled. Extract the PDF to complete grade, salary, qualifications, and fee.'
+                    : posts.length > 1
+                      ? 'Select or check any position above to load its details here.'
+                      : hasExtracted
+                        ? 'Double-check Start Date & End Date against the PDF preview before saving.'
+                        : 'Extract a circular above or enter details manually.'}
               </p>
               </div>
             </div>
@@ -1378,7 +1477,7 @@ export function ExtractCircularView({
             )}
           </div>
 
-          {posts.length > 1 && selectedPostIdx === -1 && (
+          {posts.length > 1 && selectedPostIdx === -1 && !govJobPrefill && (
             <div className="mt-4 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-600">
               No position selected yet. Check or click a job title from the{' '}
               <strong>{posts.length} extracted positions</strong> above to preview and edit its details in this form.

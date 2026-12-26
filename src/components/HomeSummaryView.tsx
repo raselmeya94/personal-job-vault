@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import {
   ArrowRight,
   ArrowUpRight,
+  Briefcase,
   CalendarClock,
   CheckCircle2,
   KeyRound,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AutofillProfile, JobRecord, SheetMetadata } from '../types';
 import type { LedgerFilterKey } from './ApplicationsLedger';
+import type { WorkspaceTab } from './AppHeader';
 import { PaymentCountdown } from './PaymentCountdown';
 import {
   collectUrgentAlerts,
@@ -32,7 +34,7 @@ interface HomeSummaryViewProps {
   profile: AutofillProfile;
   loading: boolean;
   onNavigate: (
-    tab: 'ledger' | 'extract' | 'profile' | 'extension',
+    tab: WorkspaceTab,
     ledgerFilter?: LedgerFilterKey
   ) => void;
 }
@@ -214,8 +216,16 @@ export function HomeSummaryView({
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => onNavigate('extract')}
+              onClick={() => onNavigate('govjobs')}
               className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-bold text-teal-800 shadow-lg shadow-teal-900/20 transition-all hover:-translate-y-0.5 hover:shadow-xl whitespace-nowrap"
+            >
+              <Briefcase className="h-4 w-4" />
+              Gov job circulars
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('extract')}
+              className="inline-flex items-center gap-2 rounded-xl border border-white/40 bg-white/10 px-5 py-3 text-sm font-semibold text-white backdrop-blur transition-all hover:bg-white/20 whitespace-nowrap"
             >
               <FileUp className="h-4 w-4" />
               Add new circular
@@ -534,9 +544,15 @@ export function HomeSummaryView({
       </section>
 
       {/* Interactive Quick Shortcuts */}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {(
           [
+            {
+              tab: 'govjobs' as const,
+              icon: Briefcase,
+              title: 'Gov Jobs',
+              desc: 'Browse running Teletalk government circulars and study them here.',
+            },
             {
               tab: 'extract' as const,
               icon: FileUp,

@@ -895,6 +895,111 @@ async function runAi(
   }
 }
 
+const TELETALK_ORIGIN = 'https://alljobs.teletalk.com.bd';
+const TELETALK_MEDIA = `${TELETALK_ORIGIN}/media`;
+const GOV_JOBS_CACHE_TTL_MS = 3 * 60_000;
+const govJobsCache = new Map<string, { value: unknown; expiresAt: number }>();
+
+function teletalkMediaUrl(relPath: unknown): string {
+  const cleaned = String(relPath || '').trim().replace(/^\/+/, '');
+  if (!cleaned || cleaned.includes('..') || !/^[A-Za-z0-9_./-]+$/.test(cleaned)) return '';
+  return `${TELETALK_MEDIA}/${cleaned}`;
+}
+
+function teletalkIsoToBst(iso: unknown): string {
+  const ms = Date.parse(String(iso || ''));
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms + 6 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+}
+
+function safeHttpUrl(raw: unknown): string {
+  try {
+    const parsed = new URL(String(raw || '').trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+async function fetchTeletalkJson(apiPath: string): Promise<any> {
+  if (!apiPath.startsWith('/api/v1/')) {
+    throw new Error('Unsupported Teletalk path.');
+  }
+  const url = `${TELETALK_ORIGIN}${apiPath}`;
+  const cached = govJobsCache.get(url);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Referer: `${TELETALK_ORIGIN}/jobs/government`,
+      },
+    });
+    if (!response.ok) {
+      throw new Error(`Teletalk returned status ${response.status} while loading government jobs.`);
+    }
+    const json = await response.json();
+    if (govJobsCache.size > 40) {
+      const oldest = govJobsCache.keys().next().value;
+      if (oldest) govJobsCache.delete(oldest);
+    }
+    govJobsCache.set(url, { value: json, expiresAt: Date.now() + GOV_JOBS_CACHE_TTL_MS });
+    return json;
+  } catch (err: any) {
+    if (isAbortError(err)) {
+      throw new Error('Teletalk took too long to load government jobs. Please try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function mapGovOrg(raw: any) {
+  const posts = Array.isArray(raw?.govt_jobs) ? raw.govt_jobs : [];
+  return {
+    id: Number(raw?.id) || 0,
+    name: String(raw?.name || '').trim(),
+    nameBn: String(raw?.name_bn || '').trim(),
+    shortName: String(raw?.short_name || '').trim(),
+    logoUrl: teletalkMediaUrl(raw?.logo),
+    website: safeHttpUrl(raw?.website),
+    openings: posts.length,
+    posts: posts.map((job: any) => ({
+      id: Number(job?.id) || 0,
+      postName: String(job?.job_title || '').trim(),
+      postNameBn: String(job?.job_title_bn || '').trim(),
+    })),
+  };
+}
+
+function mapGovPost(raw: any) {
+  const org = raw?.job_utilities_govtorganization || {};
+  return {
+    id: Number(raw?.id || raw?.job_primary_id) || 0,
+    jobCode: String(raw?.job_id || '').trim(),
+    postName: String(raw?.job_title || '').trim(),
+    postNameBn: String(raw?.job_title_bn || '').trim(),
+    vacancies: raw?.vacancy_not_specific ? 'Not specified' : String(raw?.vacancy || '').trim(),
+    startDate: teletalkIsoToBst(raw?.published_date),
+    endDate: teletalkIsoToBst(raw?.deadline_date),
+    applyUrl: safeHttpUrl(raw?.application_site || raw?.application_site_url),
+    orgId: Number(raw?.organization_id || org?.id) || 0,
+    orgName: String(org?.name || raw?.org_name || '').trim(),
+    orgNameBn: String(org?.name_bn || raw?.org_name_bn || '').trim(),
+    shortName: String(org?.short_name || raw?.short_name || '').trim(),
+    logoUrl: teletalkMediaUrl(org?.logo || raw?.logo),
+    website: safeHttpUrl(org?.website || raw?.website),
+  };
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
@@ -919,6 +1024,122 @@ async function startServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
+  });
+
+  app.get('/api/gov-circulars', verifyBearerToken, async (req: Request, res: Response) => {
+    try {
+      const search = String(req.query.search || '').trim().slice(0, 80);
+      const orgId = Number(req.query.orgId) || 0;
+      if (orgId > 0) {
+        const json = await fetchTeletalkJson(
+          `/api/v1/govt-jobs/list?orgId=${orgId}&skipLimit=YES`
+        );
+        const posts = (Array.isArray(json?.govtJobs) ? json.govtJobs : [])
+          .map(mapGovPost)
+          .filter((job: { id: number }) => job.id > 0);
+        res.json({ posts, source: `${TELETALK_ORIGIN}/jobs/government/${orgId}` });
+        return;
+      }
+
+      if (search) {
+        const posts: ReturnType<typeof mapGovPost>[] = [];
+        let page = 1;
+        let total = Infinity;
+        while (posts.length < total && page <= 8) {
+          const qs = new URLSearchParams({
+            searchKeyword: search,
+            page: String(page),
+            limit: '20',
+          });
+          const json = await fetchTeletalkJson(`/api/v1/published-jobs/search?${qs}`);
+          const batch = Array.isArray(json?.govtJobs) ? json.govtJobs : [];
+          total = Number(json?.count) || batch.length;
+          posts.push(...batch.map(mapGovPost).filter((job: { id: number }) => job.id > 0));
+          if (!batch.length) break;
+          page += 1;
+        }
+        res.json({ posts, source: `${TELETALK_ORIGIN}/jobs/government` });
+        return;
+      }
+
+      const orgs: ReturnType<typeof mapGovOrg>[] = [];
+      let page = 1;
+      let total = Infinity;
+      while (orgs.length < total && page <= 12) {
+        const json = await fetchTeletalkJson(`/api/v1/govt-jobs/org-list?page=${page}&limit=20`);
+        const batch = Array.isArray(json?.govtOrgJobs) ? json.govtOrgJobs : [];
+        total = Number(json?.count) || batch.length;
+        orgs.push(...batch.map(mapGovOrg).filter((org: { id: number }) => org.id > 0));
+        if (!batch.length) break;
+        page += 1;
+      }
+
+      const published: ReturnType<typeof mapGovPost>[] = [];
+      const firstJobs = await fetchTeletalkJson(
+        '/api/v1/published-jobs/search?searchKeyword=&page=1&limit=20'
+      );
+      const firstBatch = Array.isArray(firstJobs?.govtJobs) ? firstJobs.govtJobs : [];
+      published.push(...firstBatch.map(mapGovPost).filter((job: { id: number }) => job.id > 0));
+      const jobTotal = Number(firstJobs?.count) || published.length;
+      const pageSize = firstBatch.length || 20;
+      const lastPage = Math.min(20, Math.max(1, Math.ceil(jobTotal / pageSize)));
+      for (let start = 2; start <= lastPage; start += 4) {
+        const pageNos = [];
+        for (let p = start; p < start + 4 && p <= lastPage; p++) pageNos.push(p);
+        const pages = await Promise.all(
+          pageNos.map((p) =>
+            fetchTeletalkJson(`/api/v1/published-jobs/search?searchKeyword=&page=${p}&limit=20`)
+          )
+        );
+        for (const json of pages) {
+          const batch = Array.isArray(json?.govtJobs) ? json.govtJobs : [];
+          published.push(...batch.map(mapGovPost).filter((job: { id: number }) => job.id > 0));
+        }
+      }
+
+      res.json({
+        orgs,
+        posts: published,
+        orgCount: orgs.length,
+        openingCount: orgs.reduce((sum, org) => sum + org.openings, 0),
+        source: `${TELETALK_ORIGIN}/jobs/government`,
+      });
+    } catch (err: any) {
+      sendApiError(res, err, 'Could not load running government job circulars.');
+    }
+  });
+
+  app.get('/api/gov-circulars/:jobId', verifyBearerToken, async (req: Request, res: Response) => {
+    const jobId = Number(req.params.jobId) || 0;
+    if (jobId <= 0) {
+      res.status(400).json({ error: 'Please choose a valid government job post.' });
+      return;
+    }
+    try {
+      const json = await fetchTeletalkJson(`/api/v1/govt-jobs/public-details?id=${jobId}`);
+      const details = json?.details;
+      if (!details) {
+        res.status(404).json({ error: 'That government job post is no longer available.' });
+        return;
+      }
+      const mapped = mapGovPost(details);
+      const minAge = Number(details?.min_age);
+      const maxAge = Number(details?.max_age);
+      res.json({
+        job: {
+          ...mapped,
+          circularRef: String(details?.advertisement_no || mapped.jobCode || '').trim(),
+          ageLimit:
+            Number.isFinite(minAge) && Number.isFinite(maxAge) && (minAge > 0 || maxAge > 0)
+              ? `${minAge || ''}${minAge && maxAge ? '–' : ''}${maxAge || ''}`.trim()
+              : '',
+          circularPdfUrl: teletalkMediaUrl(details?.advertisement_file),
+          teletalkUrl: `${TELETALK_ORIGIN}/jobs/government/${mapped.orgId}?jobId=${mapped.id}`,
+        },
+      });
+    } catch (err: any) {
+      sendApiError(res, err, 'Could not load that government job circular.');
+    }
   });
 
   // SSRF-safe authenticated proxy so external PDF URLs can be previewed inline without X-Frame-Options issues
@@ -1232,54 +1453,64 @@ MANDATORY INTERNAL SELF-CHECK BEFORE RETURNING JSON:
     }
   });
 
-  // Serve PDF.js CMap & standard font tables locally (zero external CDN needed for Bangla/CID PDFs)
-  const pdfjsDir = path.resolve(__dirname, 'node_modules', 'pdfjs-dist');
-  const cmapsDir = path.join(pdfjsDir, 'cmaps');
-  // cmaps, standard_fonts, wasm (JPEG2000/JBIG2 scanned images) and iccs (color profiles)
-  ['cmaps', 'standard_fonts', 'wasm', 'iccs'].forEach((dir) => {
-    const full = path.join(pdfjsDir, dir);
-    if (fs.existsSync(full)) {
-      app.use(`/pdfjs/${dir}`, express.static(full, { maxAge: '7d' }));
-    }
-  });
-
-  // Mount Vite in development, serve static dist in production
-  const isProduction = process.env.NODE_ENV === 'production';
-  if (!isProduction) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+  // Vercel serves the Vite build and /pdfjs from the CDN. Local/Render still
+  // need Express to host those files and to listen on a port.
+  if (!process.env.VERCEL) {
+    // Serve PDF.js CMap & standard font tables locally (zero external CDN needed for Bangla/CID PDFs)
+    const pdfjsDir = path.resolve(__dirname, 'node_modules', 'pdfjs-dist');
+    // cmaps, standard_fonts, wasm (JPEG2000/JBIG2 scanned images) and iccs (color profiles)
+    ['cmaps', 'standard_fonts', 'wasm', 'iccs'].forEach((dir) => {
+      const full = path.join(pdfjsDir, dir);
+      if (fs.existsSync(full)) {
+        app.use(`/pdfjs/${dir}`, express.static(full, { maxAge: '7d' }));
+      }
     });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    if (fs.existsSync(distPath)) {
-      app.use(
-        express.static(distPath, {
-          setHeaders: (res, filePath) => {
-            if (filePath.endsWith('.mjs')) {
-              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-            }
-          },
-        })
-      );
-      app.get('*', (req: Request, res: Response) => {
-        if (req.path.startsWith('/api/')) {
-          res.status(404).json({ error: 'Not found' });
-          return;
-        }
-        res.sendFile(path.join(distPath, 'index.html'));
+
+    // Mount Vite in development, serve static dist in production
+    const isProduction = process.env.NODE_ENV === 'production';
+    if (!isProduction) {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
       });
+      app.use(vite.middlewares);
+    } else {
+      const distPath = path.resolve(__dirname, 'dist');
+      if (fs.existsSync(distPath)) {
+        app.use(
+          express.static(distPath, {
+            setHeaders: (res, filePath) => {
+              if (filePath.endsWith('.mjs')) {
+                res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              }
+            },
+          })
+        );
+        app.get('*', (req: Request, res: Response) => {
+          if (req.path.startsWith('/api/')) {
+            res.status(404).json({ error: 'Not found' });
+            return;
+          }
+          res.sendFile(path.join(distPath, 'index.html'));
+        });
+      }
     }
+
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`JobVault server listening on http://0.0.0.0:${PORT}`);
+    });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`JobVault server listening on http://0.0.0.0:${PORT}`);
-  });
+  return app;
 }
 
-startServer().catch((err) => {
+const app = await startServer().catch((err) => {
   console.error('Failed to start server:', err);
-  process.exit(1);
+  if (!process.env.VERCEL) {
+    process.exit(1);
+  }
+  throw err;
 });
+
+export default app;
