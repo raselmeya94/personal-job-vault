@@ -462,6 +462,9 @@ function sendApiError(res: Response, err: any, fallbackMessage: string) {
   } else if (st === 503 || /overloaded|unavailable|high demand/.test(low)) {
     [status, code, title] = [503, 'AI_BUSY', `${ai} is busy`];
     error = `${ai} is overloaded right now. Please try again in a minute.`;
+  } else if (st === 500 || st === 502 || st === 504 || /internal error|internal server error|\binternal\b/.test(low)) {
+    [status, code, title] = [502, 'AI_SERVER', `${ai} server error`];
+    error = `${ai} returned a temporary server error while reading this circular. Please retry in a moment, or switch to another model in AI settings (account menu, top right).`;
   } else if (st === 404 || /model.*not found|not found.*model|does not exist|decommissioned|(image|vision).*not supported|not support.*image/.test(low)) {
     [status, code, title] = [502, 'AI_MODEL', `${ai} model unavailable`];
     error = `The selected ${ai} model is unavailable or cannot read this kind of input. Pick another model in AI settings (account menu, top right) (for PDFs and images on Groq, use a vision model such as qwen/qwen3.8-27b).`;
@@ -471,9 +474,23 @@ function sendApiError(res: Response, err: any, fallbackMessage: string) {
   } else if (st === 400 || /invalid argument|unsupported|too many pages|exceeds|payload|request entity/.test(low)) {
     [status, code, title] = [422, 'AI_BAD_FILE', 'File could not be processed'];
     error = `${ai} could not process this file (it may be corrupted, password-protected, or too large). Try another copy, or paste the text.`;
+  } else if (/pdfjs|@napi-rs\/canvas|canvasfactory|dommatrix|err_module_not_found|cannot find (module|package)/.test(low)) {
+    [status, code, title] = [501, 'PDF_RENDER', 'PDF rendering unavailable'];
+    error = 'This server cannot convert PDF pages into images for Groq. Switch to Google Gemini in AI settings (account menu, top right), upload a screenshot/image, or paste the circular text.';
   } else if (/timeout|timed out|etimedout|deadline|aborted|econnreset|fetch failed|enotfound|econnrefused/.test(low)) {
     [status, code, title] = [504, 'TIMEOUT', 'Request timed out'];
     error = 'The connection timed out before the task finished. Check your internet and try again.';
+  } else if (raw) {
+    const safeDetail = raw
+      .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[redacted]')
+      .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[redacted]')
+      .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 160);
+    if (safeDetail) {
+      error = `${fallbackMessage} (${safeDetail})`;
+    }
   }
 
   console.error(`[${code}] ${fallbackMessage} ::`, raw || err);
@@ -948,28 +965,39 @@ async function runAi(
     if (provider === 'groq' && task.file) {
       groqImages = [task.file];
       if (task.file.mimeType === 'application/pdf') {
-        const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-        // pdfjs requires forward slashes with a trailing "/", even on Windows
-        const pdfjsDir = path.resolve(__dirname, 'node_modules', 'pdfjs-dist').replace(/\\/g, '/');
-        const doc = await pdfjs.getDocument({
-          data: new Uint8Array(Buffer.from(task.file.base64, 'base64')),
-          cMapUrl: `${pdfjsDir}/cmaps/`,
-          cMapPacked: true,
-          standardFontDataUrl: `${pdfjsDir}/standard_fonts/`,
-        }).promise;
-        groqImages = [];
-        for (let n = 1; n <= Math.min(doc.numPages, GROQ_MAX_PAGES); n++) {
-          const page = await doc.getPage(n);
-          const unit = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: GROQ_PAGE_LONG_SIDE_PX / Math.max(unit.width, unit.height) });
-          const { canvas, context } = (doc as any).canvasFactory.create(viewport.width, viewport.height);
-          await page.render({ canvasContext: context, viewport, canvas } as any).promise;
-          groqImages.push({ mimeType: 'image/jpeg', base64: canvas.toBuffer('image/jpeg', 80).toString('base64') });
+        try {
+          const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+          // pdfjs requires forward slashes with a trailing "/", even on Windows
+          const pdfjsDir = path.resolve(__dirname, 'node_modules', 'pdfjs-dist').replace(/\\/g, '/');
+          const doc = await pdfjs.getDocument({
+            data: new Uint8Array(Buffer.from(task.file.base64, 'base64')),
+            cMapUrl: `${pdfjsDir}/cmaps/`,
+            cMapPacked: true,
+            standardFontDataUrl: `${pdfjsDir}/standard_fonts/`,
+          }).promise;
+          try {
+            groqImages = [];
+            for (let n = 1; n <= Math.min(doc.numPages, GROQ_MAX_PAGES); n++) {
+              const page = await doc.getPage(n);
+              const unit = page.getViewport({ scale: 1 });
+              const viewport = page.getViewport({ scale: GROQ_PAGE_LONG_SIDE_PX / Math.max(unit.width, unit.height) });
+              const { canvas, context } = (doc as any).canvasFactory.create(viewport.width, viewport.height);
+              await page.render({ canvasContext: context, viewport, canvas } as any).promise;
+              groqImages.push({ mimeType: 'image/jpeg', base64: canvas.toBuffer('image/jpeg', 80).toString('base64') });
+            }
+            if (doc.numPages > GROQ_MAX_PAGES) {
+              console.warn(`[ai] Groq reads only the first ${GROQ_MAX_PAGES} of ${doc.numPages} pages`);
+            }
+          } finally {
+            await doc.destroy().catch(() => {});
+          }
+        } catch (renderErr: any) {
+          console.error('[ai] Groq PDF-to-image render failed:', renderErr?.message || renderErr);
+          throw Object.assign(
+            new Error('This server cannot convert PDF pages into images for Groq. Switch to Google Gemini in AI settings (account menu, top right), upload a screenshot/image, or paste the circular text.'),
+            { friendly: { status: 501, code: 'PDF_RENDER', title: 'PDF rendering unavailable' } }
+          );
         }
-        if (doc.numPages > GROQ_MAX_PAGES) {
-          console.warn(`[ai] Groq reads only the first ${GROQ_MAX_PAGES} of ${doc.numPages} pages`);
-        }
-        await doc.destroy();
       }
       if (groqImages.reduce((sum, img) => sum + img.base64.length, 0) > GROQ_MAX_IMAGE_BASE64) {
         throw Object.assign(
@@ -1041,8 +1069,8 @@ async function runAi(
         console.warn(`[ai] ${label} ${model} failed after ${((Date.now() - startedAt) / 1000).toFixed(1)}s: ${modelErr?.status || ''} ${String(modelErr?.message || '').slice(0, 160)}`);
         const status = Number(modelErr?.status) || 0;
         const retryable =
-          [429, 503, 404].includes(status) ||
-          /quota|rate limit|resource_exhausted|overloaded|not found|does not exist/.test(String(modelErr?.message || '').toLowerCase());
+          [429, 500, 502, 503, 404].includes(status) ||
+          /quota|rate limit|resource_exhausted|overloaded|not found|does not exist|internal/.test(String(modelErr?.message || '').toLowerCase());
         if (!retryable || model === models[models.length - 1]) throw modelErr;
       }
     }
