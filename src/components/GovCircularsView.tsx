@@ -17,6 +17,7 @@ import type {
 } from '../types';
 import { formatScheduleDisplay, getDeadlineInfo } from '../lib/deadlines';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
+import { fetchPdfBytesViaProxy, PdfProxyError } from '../lib/pdfPreview';
 import { notifyError } from '../lib/notify';
 
 interface GovCircularsViewProps {
@@ -235,24 +236,15 @@ export function GovCircularsView({
         return;
       }
       setPreviewLoading(true);
-      const previewRes = await fetch('/api/preview-circular', {
-        method: 'POST',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pdfUrl: job.circularPdfUrl }),
-      });
-      if (previewRes.status === 401) {
-        onAuthExpired();
-        return;
-      }
-      if (!previewRes.ok) {
-        const errJson = await previewRes.json().catch(() => ({}));
-        throw new Error(errJson?.error || 'Could not preview this circular PDF.');
-      }
-      const bytes = new Uint8Array(await previewRes.arrayBuffer());
-      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+      const { bytes, mimeType } = await fetchPdfBytesViaProxy(job.circularPdfUrl, token);
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mimeType || 'application/pdf' }));
       setPreviewBytes(bytes);
       setPreviewUrl(blobUrl);
     } catch (err: any) {
+      if (err instanceof PdfProxyError && err.status === 401) {
+        onAuthExpired();
+        return;
+      }
       setPreviewError(err?.message || 'Could not open this circular.');
       notifyError(err, 'Could not open this circular');
     } finally {

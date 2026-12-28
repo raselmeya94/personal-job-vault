@@ -37,6 +37,7 @@ import {
   parseScheduleDateTime,
 } from '../lib/deadlines';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
+import { fetchPdfBytesViaProxy, PdfProxyError } from '../lib/pdfPreview';
 import { notify, notifyError } from '../lib/notify';
 import { aiSettings } from '../lib/aiSettings';
 
@@ -358,36 +359,23 @@ export function ExtractCircularView({
     setPreviewError(null);
     setShowPreview(true);
     try {
-      const res = await fetch('/api/preview-circular', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ pdfUrl: cleaned }),
-        signal,
-      });
-
-      if (res.status === 401) {
-        onAuthExpired();
-        return { ok: false, error: 'Your Google session expired.' };
-      }
-
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        const msg = errJson?.error || 'Could not load inline preview for this link.';
+      let rawBytes: Uint8Array<ArrayBuffer>;
+      let headerType = 'application/pdf';
+      try {
+        const fetched = await fetchPdfBytesViaProxy(cleaned, token, signal);
+        rawBytes = fetched.bytes;
+        headerType = fetched.mimeType || 'application/pdf';
+      } catch (err: any) {
+        if (err instanceof PdfProxyError && err.status === 401) {
+          onAuthExpired();
+          return { ok: false, error: 'Your Google session expired.' };
+        }
+        const msg = err?.message || 'Could not load inline preview for this link.';
         replacePreviewBlob(null);
         setPreviewError(msg);
-        notifyError({ ...errJson, message: msg }, 'Could not load the PDF preview');
+        notifyError({ ...err, message: msg }, 'Could not load the PDF preview');
         return { ok: false, error: msg };
       }
-
-      const headerType = (res.headers.get('content-type') || 'application/pdf')
-        .split(';')[0]
-        .trim()
-        .toLowerCase();
-      const arrayBuf = await res.arrayBuffer();
-      const rawBytes = new Uint8Array(arrayBuf);
       const detectedMime = detectMimeFromBytes(rawBytes, headerType);
 
       if (detectedMime.startsWith('text/html') || rawBytes.byteLength < 10) {

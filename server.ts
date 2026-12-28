@@ -13,8 +13,12 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PAYLOAD_MB = 18;
 const MAX_PDF_BYTES = 14 * 1024 * 1024;
-const FETCH_TIMEOUT_MS = 60000;
+const FETCH_TIMEOUT_MS = 90000;
 const PDF_CACHE_TTL_MS = 3 * 60_000;
+const PREVIEW_CHUNK_SIZE = 2_500_000;
+const PREVIEW_SINGLE_RESPONSE_LIMIT = 3_500_000;
+const RANGE_PARALLEL_THRESHOLD = 600_000;
+const RANGE_TARGET_PART_BYTES = 650_000;
 const MAX_PDF_CACHE_ENTRIES = 6;
 const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
@@ -115,6 +119,91 @@ function isAbortError(err: any): boolean {
   return name === 'AbortError' || name === 'TimeoutError' || msg.includes('aborted') || msg.includes('timeout');
 }
 
+async function downloadRangeSlice(
+  url: string,
+  rangeStart: number,
+  rangeEnd: number,
+  headers: Record<string, string>,
+  signal: AbortSignal
+): Promise<ArrayBuffer> {
+  const sliceLen = rangeEnd - rangeStart + 1;
+  const parts = Math.min(8, Math.max(1, Math.ceil(sliceLen / RANGE_TARGET_PART_BYTES)));
+  const partSize = Math.ceil(sliceLen / parts);
+  const ranges: Array<[number, number]> = [];
+  for (let i = 0; i < parts; i++) {
+    const start = rangeStart + i * partSize;
+    if (start > rangeEnd) break;
+    ranges.push([start, Math.min(rangeEnd, start + partSize - 1)]);
+  }
+
+  const buffers = await Promise.all(
+    ranges.map(async ([start, end]) => {
+      const res = await fetch(url, {
+        method: 'GET',
+        redirect: 'manual',
+        signal,
+        headers: { ...headers, Range: `bytes=${start}-${end}` },
+      });
+      if (res.status !== 206) {
+        throw new Error(`Range request returned ${res.status}`);
+      }
+      const ab = await res.arrayBuffer();
+      const expected = end - start + 1;
+      if (ab.byteLength !== expected) {
+        throw new Error(`Incomplete range chunk (${ab.byteLength}/${expected})`);
+      }
+      return Buffer.from(ab);
+    })
+  );
+
+  const joined = Buffer.concat(buffers);
+  return joined.buffer.slice(joined.byteOffset, joined.byteOffset + joined.byteLength);
+}
+
+async function fetchRemoteChunk(
+  initialUrl: string,
+  start: number,
+  end: number
+): Promise<{ buffer: Buffer; totalBytes: number; mimeType: string }> {
+  const safeUrl = await assertSafePublicUrl(initialUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const headers: Record<string, string> = {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      Accept: 'application/pdf,image/png,image/jpeg,image/webp,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8',
+      Referer: `${safeUrl.origin}/`,
+    };
+    const probe = await fetch(safeUrl.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: { ...headers, Range: 'bytes=0-0' },
+    });
+    if (probe.status !== 206) {
+      throw new Error('Remote portal does not support range chunking.');
+    }
+    const contentRange = probe.headers.get('content-range') || '';
+    const totalMatch = contentRange.match(/\/(\d+)$/);
+    const totalBytes = totalMatch ? Number(totalMatch[1]) : 0;
+    const mimeType = (probe.headers.get('content-type') || 'application/pdf').split(';')[0].trim().toLowerCase();
+    void probe.body?.cancel();
+    if (!totalBytes || totalBytes > MAX_PDF_BYTES) {
+      throw new Error('Invalid remote PDF size.');
+    }
+    if (start >= totalBytes) {
+      throw new Error('Requested PDF chunk is out of range.');
+    }
+    const safeEnd = Math.min(totalBytes - 1, end);
+    const ab = await downloadRangeSlice(safeUrl.toString(), start, safeEnd, headers, controller.signal);
+    return { buffer: Buffer.from(ab), totalBytes, mimeType };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function downloadCircularOnce(initialUrl: string): Promise<CachedCircularFile> {
   let currentUrl = initialUrl;
   const maxRedirects = 4;
@@ -136,6 +225,7 @@ async function downloadCircularOnce(initialUrl: string): Promise<CachedCircularF
       baseHeaders,
     ];
     let lastFetchErr: any = null;
+    let usedHeaders: Record<string, string> = baseHeaders;
     for (const headers of headerAttempts) {
       try {
         response = await fetch(safeUrl.toString(), {
@@ -144,6 +234,7 @@ async function downloadCircularOnce(initialUrl: string): Promise<CachedCircularF
           signal: controller.signal,
           headers,
         });
+        usedHeaders = headers;
         break;
       } catch (err: any) {
         lastFetchErr = err;
@@ -180,24 +271,75 @@ async function downloadCircularOnce(initialUrl: string): Promise<CachedCircularF
     }
 
     const contentLengthHeader = response.headers.get('content-length');
-    if (contentLengthHeader && Number(contentLengthHeader) > MAX_PDF_BYTES) {
+    const contentLength = contentLengthHeader ? Number(contentLengthHeader) : 0;
+    if (contentLength > MAX_PDF_BYTES) {
       clearTimeout(timer);
+      void response.body?.cancel();
       throw new Error('The linked file is larger than 14 MB. Please upload a smaller PDF.');
     }
 
-    let arrayBuf: ArrayBuffer;
-    try {
-      arrayBuf = await response.arrayBuffer();
-    } catch (err: any) {
-      if (isAbortError(err)) {
-        throw new Error(
-          'Download timed out while receiving the PDF bytes. The portal may be slow — download it in your browser and use Upload PDF instead.'
-        );
+    const acceptRanges = (response.headers.get('accept-ranges') || '').toLowerCase();
+    const headerTypeRaw = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+
+    // Many BD government portals (e.g. Teletalk nginx) throttle each TCP connection to ~70 KB/s.
+    // Downloading in parallel HTTP Range chunks finishes a 5 MB PDF ~6x faster.
+    let arrayBuf: ArrayBuffer | null = null;
+    if (acceptRanges === 'bytes' && contentLength >= RANGE_PARALLEL_THRESHOLD && !headerTypeRaw.startsWith('text/html')) {
+      try {
+        void response.body?.cancel();
+        arrayBuf = await downloadRangeSlice(safeUrl.toString(), 0, contentLength - 1, usedHeaders, controller.signal);
+      } catch {
+        arrayBuf = null;
       }
-      throw new Error(
-        'The connection dropped while downloading the PDF. Try again or upload the file directly.'
-      );
-    } finally {
+    }
+
+    if (!arrayBuf) {
+      if (acceptRanges === 'bytes' && contentLength >= RANGE_PARALLEL_THRESHOLD && !headerTypeRaw.startsWith('text/html')) {
+        // Re-fetch cleanly if the cancelled stream fell back from Range mode
+        const fallbackRes = await fetch(safeUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: baseHeaders,
+        });
+        if (!fallbackRes.ok) {
+          clearTimeout(timer);
+          throw new Error(
+            `The portal returned status ${fallbackRes.status} for that link. Try downloading and uploading the PDF directly.`
+          );
+        }
+        try {
+          arrayBuf = await fallbackRes.arrayBuffer();
+        } catch (err: any) {
+          clearTimeout(timer);
+          if (isAbortError(err)) {
+            throw new Error(
+              'Download timed out while receiving the PDF bytes. The portal may be slow — download it in your browser and use Upload PDF instead.'
+            );
+          }
+          throw new Error(
+            'The connection dropped while downloading the PDF. Try again or upload the file directly.'
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+      } else {
+        try {
+          arrayBuf = await response.arrayBuffer();
+        } catch (err: any) {
+          if (isAbortError(err)) {
+            throw new Error(
+              'Download timed out while receiving the PDF bytes. The portal may be slow — download it in your browser and use Upload PDF instead.'
+            );
+          }
+          throw new Error(
+            'The connection dropped while downloading the PDF. Try again or upload the file directly.'
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    } else {
       clearTimeout(timer);
     }
 
@@ -1180,13 +1322,77 @@ async function startServer() {
       res.status(400).json({ error: 'Please enter a PDF or image URL to preview.' });
       return;
     }
+
+    const rawStart = req.body?.start;
+    const rawEnd = req.body?.end;
+    const isChunkReq =
+      typeof rawStart === 'number' &&
+      typeof rawEnd === 'number' &&
+      Number.isInteger(rawStart) &&
+      Number.isInteger(rawEnd) &&
+      rawStart >= 0 &&
+      rawEnd >= rawStart &&
+      rawEnd - rawStart < PREVIEW_SINGLE_RESPONSE_LIMIT;
+
     try {
+      if (isChunkReq) {
+        const cached = recentPdfCache.get(pdfUrl);
+        if (cached && cached.expiresAt > Date.now()) {
+          const fullBuf = Buffer.from(cached.value.base64, 'base64');
+          if (rawStart >= fullBuf.length) {
+            res.status(416).json({ error: 'Requested PDF chunk is out of range.' });
+            return;
+          }
+          const safeEnd = Math.min(fullBuf.length - 1, rawEnd);
+          const slice = fullBuf.subarray(rawStart, safeEnd + 1);
+          res.status(206);
+          res.setHeader('Content-Type', cached.value.mimeType);
+          res.setHeader('X-Mime-Type', cached.value.mimeType);
+          res.setHeader('X-Total-Bytes', String(fullBuf.length));
+          res.setHeader('X-Chunk-Start', String(rawStart));
+          res.setHeader('X-Chunk-End', String(safeEnd));
+          res.setHeader('X-Chunk-Size', String(PREVIEW_CHUNK_SIZE));
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'private, max-age=300');
+          res.send(slice);
+          return;
+        }
+        const chunk = await fetchRemoteChunk(pdfUrl, rawStart, rawEnd);
+        const safeEnd = rawStart + chunk.buffer.length - 1;
+        res.status(206);
+        res.setHeader('Content-Type', chunk.mimeType);
+        res.setHeader('X-Mime-Type', chunk.mimeType);
+        res.setHeader('X-Total-Bytes', String(chunk.totalBytes));
+        res.setHeader('X-Chunk-Start', String(rawStart));
+        res.setHeader('X-Chunk-End', String(safeEnd));
+        res.setHeader('X-Chunk-Size', String(PREVIEW_CHUNK_SIZE));
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.send(chunk.buffer);
+        return;
+      }
+
       const fetched = await fetchCircularFileFromUrl(pdfUrl);
       const buffer = Buffer.from(fetched.base64, 'base64');
       res.setHeader('Content-Type', fetched.mimeType);
+      res.setHeader('X-Mime-Type', fetched.mimeType);
       res.setHeader('Content-Disposition', 'inline');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, max-age=300');
+
+      // Vercel serverless responses cap at 4.5 MB — return the first 2.5 MB chunk with 206 so
+      // the frontend stitches larger PDFs seamlessly without hitting FUNCTION_PAYLOAD_TOO_LARGE.
+      if (buffer.length > PREVIEW_SINGLE_RESPONSE_LIMIT) {
+        const end = Math.min(buffer.length - 1, PREVIEW_CHUNK_SIZE - 1);
+        res.status(206);
+        res.setHeader('X-Total-Bytes', String(buffer.length));
+        res.setHeader('X-Chunk-Start', '0');
+        res.setHeader('X-Chunk-End', String(end));
+        res.setHeader('X-Chunk-Size', String(PREVIEW_CHUNK_SIZE));
+        res.send(buffer.subarray(0, end + 1));
+        return;
+      }
+
       res.send(buffer);
     } catch (err: any) {
       sendApiError(res, err, 'Could not load PDF preview.');
