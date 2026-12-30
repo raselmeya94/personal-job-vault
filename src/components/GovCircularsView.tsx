@@ -19,6 +19,7 @@ import { formatScheduleDisplay, getDeadlineInfo } from '../lib/deadlines';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
 import { fetchPdfBytesViaProxy, PdfProxyError } from '../lib/pdfPreview';
 import { notifyError } from '../lib/notify';
+import { buildGovUrl, parseGovRoute, type GovRouteState } from '../lib/routes';
 
 interface GovCircularsViewProps {
   token: string;
@@ -36,14 +37,10 @@ interface GovCircularsCache {
   posts: GovJobPostSummary[];
 }
 
-interface GovHistoryState {
-  orgId: number | null;
-  search: string;
-  jobId: number | null;
-}
-
-function readGovHistoryState(): GovHistoryState | null {
+function readGovHistoryState(): GovRouteState | null {
   if (typeof window === 'undefined') return null;
+  const fromUrl = parseGovRoute(window.location.pathname, window.location.search);
+  if (fromUrl.orgId || fromUrl.search || fromUrl.jobId) return fromUrl;
   const raw = window.history.state?.jvGov;
   if (!raw || typeof raw !== 'object') return null;
   return {
@@ -248,10 +245,13 @@ export function GovCircularsView({
     };
   }, [previewUrl]);
 
-  const pushGovHistory = (next: GovHistoryState) => {
+  const pushGovHistory = (next: GovRouteState) => {
     if (typeof window === 'undefined') return;
+    const targetUrl = buildGovUrl(next);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
     const prev = readGovHistoryState();
     if (
+      currentUrl === targetUrl &&
       prev &&
       prev.orgId === next.orgId &&
       prev.search === next.search &&
@@ -261,7 +261,8 @@ export function GovCircularsView({
     }
     window.history.pushState(
       { ...(window.history.state || {}), jvTab: 'govjobs', jvGov: next },
-      ''
+      '',
+      targetUrl
     );
   };
 
@@ -358,26 +359,32 @@ export function GovCircularsView({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (!window.history.state?.jvGov) {
+    const currentGov: GovRouteState = {
+      orgId: initialHistory?.orgId ?? null,
+      search: initialHistory?.search || '',
+      jobId: initialHistory?.jobId ?? null,
+    };
+    const canonicalUrl = buildGovUrl(currentGov);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (!window.history.state?.jvGov || currentUrl !== canonicalUrl) {
       window.history.replaceState(
         {
           ...(window.history.state || {}),
           jvTab: 'govjobs',
-          jvGov: {
-            orgId: selectedOrg?.id ?? null,
-            search,
-            jobId: null,
-          } satisfies GovHistoryState,
+          jvGov: currentGov,
         },
-        ''
+        '',
+        canonicalUrl
       );
-    } else if (initialHistory?.jobId) {
+    }
+    if (initialHistory?.jobId) {
       void openJob(initialHistory.jobId, false);
     }
 
     const onPopState = (event: PopStateEvent) => {
       if (event.state?.jvTab && event.state.jvTab !== 'govjobs') return;
-      const next = event.state?.jvGov as GovHistoryState | undefined;
+      const fromUrl = parseGovRoute(window.location.pathname, window.location.search);
+      const next = (event.state?.jvGov as GovRouteState | undefined) || fromUrl;
       if (!next) {
         clearSelectedJob();
         setSelectedOrg(null);

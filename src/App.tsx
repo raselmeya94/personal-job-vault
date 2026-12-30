@@ -64,6 +64,7 @@ import { AiSettingsModal } from './components/AiSettingsModal';
 import { aiSettings } from './lib/aiSettings';
 import { RollbackGuardModal } from './components/RollbackGuardModal';
 import { AppHeader, type WorkspaceTab } from './components/AppHeader';
+import { buildTabUrl, parseRouteFromLocation } from './lib/routes';
 import { AppFooter } from './components/AppFooter';
 import { notify, notifyError } from './lib/notify';
 
@@ -91,13 +92,16 @@ export default function App() {
     const raw = (new URLSearchParams(window.location.search).get('extract_url') || '').trim();
     return /^https?:\/\//i.test(raw) ? raw : '';
   });
+  const [initialRoute] = useState(() => parseRouteFromLocation());
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
-    initialExtractUrl ? 'extract' : 'home'
+    initialExtractUrl ? 'extract' : initialRoute.tab
   );
   const [extractSession, setExtractSession] = useState<ExtractSessionState>(() =>
     createEmptyExtractSession(initialExtractUrl)
   );
-  const [ledgerFilter, setLedgerFilter] = useState<LedgerFilterKey>('all');
+  const [ledgerFilter, setLedgerFilter] = useState<LedgerFilterKey>(
+    () => initialRoute.ledgerFilter || 'all'
+  );
   const [spreadsheets, setSpreadsheets] = useState<SpreadsheetSummary[]>([]);
   const [sheetsLoading, setSheetsLoading] = useState(false);
   const [sheetBusy, setSheetBusy] = useState(false);
@@ -923,40 +927,55 @@ export default function App() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (!window.history.state?.jvTab) {
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    const targetUrl =
+      activeTab === 'govjobs'
+        ? currentUrl.match(/^\/(?:gov-jobs|gov_jobs|govjobs)(?:\/|$)/i)
+          ? currentUrl.replace(/^\/(?:gov_jobs|govjobs)/i, '/gov-jobs')
+          : '/gov-jobs'
+        : buildTabUrl(activeTab, ledgerFilter, window.location.search);
+
+    if (currentUrl !== targetUrl || !window.history.state?.jvTab) {
       window.history.replaceState(
         { ...(window.history.state || {}), jvTab: activeTab, jvLedgerFilter: ledgerFilter },
-        ''
+        '',
+        targetUrl
       );
     }
+
     const onPopState = (event: PopStateEvent) => {
+      const parsed = parseRouteFromLocation();
       const stateTab = event.state?.jvTab as WorkspaceTab | undefined;
-      if (stateTab && ['home', 'govjobs', 'ledger', 'extract', 'profile', 'extension'].includes(stateTab)) {
-        setActiveTab(stateTab);
-        if (stateTab === 'ledger' && event.state?.jvLedgerFilter) {
-          setLedgerFilter(event.state.jvLedgerFilter as LedgerFilterKey);
+      const nextTab = parsed.tab || stateTab;
+      if (nextTab) {
+        setActiveTab(nextTab);
+        if (nextTab === 'ledger') {
+          const nextFilter =
+            parsed.ledgerFilter || (event.state?.jvLedgerFilter as LedgerFilterKey) || 'all';
+          setLedgerFilter(nextFilter);
         }
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-    // Intentionally attach once on mount; read latest tab via popstate state
+    // Intentionally attach once on mount; URL and popstate drive updates thereafter
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleNavigate = (tab: WorkspaceTab, nextFilter?: LedgerFilterKey) => {
-    const effectiveFilter = tab === 'ledger' && nextFilter ? nextFilter : ledgerFilter;
-    if (tab === 'ledger' && nextFilter) {
-      setLedgerFilter(nextFilter);
+    const effectiveFilter = tab === 'ledger' ? nextFilter || 'all' : ledgerFilter;
+    if (tab === 'ledger') {
+      setLedgerFilter(effectiveFilter);
     }
     setActiveTab(tab);
     if (typeof window !== 'undefined') {
-      const currentTab = window.history.state?.jvTab;
-      const currentFilter = window.history.state?.jvLedgerFilter;
-      if (currentTab !== tab || (tab === 'ledger' && nextFilter && currentFilter !== nextFilter)) {
+      const targetUrl = buildTabUrl(tab, effectiveFilter, window.location.search);
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
+      if (currentUrl !== targetUrl || window.history.state?.jvTab !== tab) {
         window.history.pushState(
           { jvTab: tab, jvLedgerFilter: effectiveFilter },
-          ''
+          '',
+          targetUrl
         );
       }
     }
