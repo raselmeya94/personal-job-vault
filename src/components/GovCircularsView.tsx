@@ -36,6 +36,23 @@ interface GovCircularsCache {
   posts: GovJobPostSummary[];
 }
 
+interface GovHistoryState {
+  orgId: number | null;
+  search: string;
+  jobId: number | null;
+}
+
+function readGovHistoryState(): GovHistoryState | null {
+  if (typeof window === 'undefined') return null;
+  const raw = window.history.state?.jvGov;
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    orgId: typeof raw.orgId === 'number' && raw.orgId > 0 ? raw.orgId : null,
+    search: typeof raw.search === 'string' ? raw.search : '',
+    jobId: typeof raw.jobId === 'number' && raw.jobId > 0 ? raw.jobId : null,
+  };
+}
+
 function getBstDateKey(ms = Date.now()): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Dhaka',
@@ -98,15 +115,26 @@ export function GovCircularsView({
   onAuthExpired,
 }: GovCircularsViewProps) {
   const initialCache = useMemo(() => (typeof window !== 'undefined' ? readGovCache() : null), []);
-  const [searchInput, setSearchInput] = useState('');
-  const [search, setSearch] = useState('');
+  const initialHistory = useMemo(() => readGovHistoryState(), []);
+  const [searchInput, setSearchInput] = useState(() => initialHistory?.search || '');
+  const [search, setSearch] = useState(() => initialHistory?.search || '');
   const [orgs, setOrgs] = useState<GovJobOrgSummary[]>(() => initialCache?.orgs || []);
   const [posts, setPosts] = useState<GovJobPostSummary[]>(() => initialCache?.posts || []);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(() => initialCache?.syncedAt || null);
-  const [selectedOrg, setSelectedOrg] = useState<GovJobOrgSummary | null>(null);
+  const [selectedOrg, setSelectedOrg] = useState<GovJobOrgSummary | null>(() => {
+    if (!initialHistory?.orgId || !initialCache?.orgs?.length) return null;
+    return initialCache.orgs.find((o) => o.id === initialHistory.orgId) || null;
+  });
   const [selectedJob, setSelectedJob] = useState<GovJobDetails | null>(null);
   const [loading, setLoading] = useState(
-    () => !(initialCache && initialCache.dateKey === getBstDateKey() && initialCache.orgs.length > 0)
+    () =>
+      !(
+        !initialHistory?.search &&
+        !initialHistory?.orgId &&
+        initialCache &&
+        initialCache.dateKey === getBstDateKey() &&
+        initialCache.orgs.length > 0
+      )
   );
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -117,6 +145,12 @@ export function GovCircularsView({
   const [previewPageCount, setPreviewPageCount] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
   const forceRefreshRef = useRef(false);
+  const openJobReqIdRef = useRef(0);
+  const orgsRef = useRef<GovJobOrgSummary[]>(orgs);
+  orgsRef.current = orgs;
+  const pendingRestoreOrgIdRef = useRef<number | null>(
+    initialHistory?.orgId && !selectedOrg ? initialHistory.orgId : null
+  );
   const [nowTick, setNowTick] = useState(0);
   const [sortBy, setSortBy] = useState('default');
 
@@ -214,20 +248,85 @@ export function GovCircularsView({
     };
   }, [previewUrl]);
 
-  const openJob = async (jobId: number) => {
+  const pushGovHistory = (next: GovHistoryState) => {
+    if (typeof window === 'undefined') return;
+    const prev = readGovHistoryState();
+    if (
+      prev &&
+      prev.orgId === next.orgId &&
+      prev.search === next.search &&
+      prev.jobId === next.jobId
+    ) {
+      return;
+    }
+    window.history.pushState(
+      { ...(window.history.state || {}), jvTab: 'govjobs', jvGov: next },
+      ''
+    );
+  };
+
+  const clearSelectedJob = () => {
+    openJobReqIdRef.current += 1;
+    setDetailLoading(false);
+    setPreviewLoading(false);
+    setPreviewError(null);
+    setPreviewBytes(null);
+    setPreviewPageCount(0);
+    setPreviewUrl((prev) => {
+      if (prev?.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setSelectedJob(null);
+  };
+
+  const goBackFromJob = () => {
+    const cur = readGovHistoryState();
+    if (cur?.jobId) {
+      window.history.back();
+      return;
+    }
+    clearSelectedJob();
+  };
+
+  const goBackToOrganizations = () => {
+    const cur = readGovHistoryState();
+    if (cur && (cur.orgId || cur.search) && !cur.jobId) {
+      window.history.back();
+      return;
+    }
+    clearSelectedJob();
+    setSearchInput('');
+    setSearch('');
+    setSelectedOrg(null);
+    pushGovHistory({ orgId: null, search: '', jobId: null });
+  };
+
+  const openJob = async (jobId: number, pushHistory = true) => {
+    const reqId = ++openJobReqIdRef.current;
+    if (pushHistory) {
+      pushGovHistory({
+        orgId: selectedOrg?.id ?? null,
+        search,
+        jobId,
+      });
+    }
     setDetailLoading(true);
     setPreviewError(null);
     setPreviewBytes(null);
     setPreviewPageCount(0);
-    if (previewUrl?.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(null);
+    setPreviewUrl((prev) => {
+      if (prev?.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return null;
+    });
     try {
       const res = await fetch(`/api/gov-circulars/${jobId}`, { headers: authHeaders });
+      if (openJobReqIdRef.current !== reqId) return;
       if (res.status === 401) {
         onAuthExpired();
         return;
       }
       const json = await res.json().catch(() => ({}));
+      if (openJobReqIdRef.current !== reqId) return;
       if (!res.ok) throw new Error(json?.error || 'Could not load that job circular.');
       const job = json.job as GovJobDetails;
       setSelectedJob(job);
@@ -237,10 +336,12 @@ export function GovCircularsView({
       }
       setPreviewLoading(true);
       const { bytes, mimeType } = await fetchPdfBytesViaProxy(job.circularPdfUrl, token);
+      if (openJobReqIdRef.current !== reqId) return;
       const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mimeType || 'application/pdf' }));
       setPreviewBytes(bytes);
       setPreviewUrl(blobUrl);
     } catch (err: any) {
+      if (openJobReqIdRef.current !== reqId) return;
       if (err instanceof PdfProxyError && err.status === 401) {
         onAuthExpired();
         return;
@@ -248,10 +349,76 @@ export function GovCircularsView({
       setPreviewError(err?.message || 'Could not open this circular.');
       notifyError(err, 'Could not open this circular');
     } finally {
-      setDetailLoading(false);
-      setPreviewLoading(false);
+      if (openJobReqIdRef.current === reqId) {
+        setDetailLoading(false);
+        setPreviewLoading(false);
+      }
     }
   };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.history.state?.jvGov) {
+      window.history.replaceState(
+        {
+          ...(window.history.state || {}),
+          jvTab: 'govjobs',
+          jvGov: {
+            orgId: selectedOrg?.id ?? null,
+            search,
+            jobId: null,
+          } satisfies GovHistoryState,
+        },
+        ''
+      );
+    } else if (initialHistory?.jobId) {
+      void openJob(initialHistory.jobId, false);
+    }
+
+    const onPopState = (event: PopStateEvent) => {
+      if (event.state?.jvTab && event.state.jvTab !== 'govjobs') return;
+      const next = event.state?.jvGov as GovHistoryState | undefined;
+      if (!next) {
+        clearSelectedJob();
+        setSelectedOrg(null);
+        setSearch('');
+        setSearchInput('');
+        return;
+      }
+      setSearch(next.search || '');
+      setSearchInput(next.search || '');
+      if (next.orgId) {
+        const match = orgsRef.current.find((o) => o.id === next.orgId) || null;
+        setSelectedOrg(match);
+        pendingRestoreOrgIdRef.current = match ? null : next.orgId;
+      } else {
+        setSelectedOrg(null);
+        pendingRestoreOrgIdRef.current = null;
+      }
+      if (next.jobId) {
+        void openJob(next.jobId, false);
+      } else {
+        clearSelectedJob();
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      openJobReqIdRef.current += 1;
+      window.removeEventListener('popstate', onPopState);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const restoreId = pendingRestoreOrgIdRef.current;
+    if (!restoreId || orgs.length === 0) return;
+    const match = orgs.find((o) => o.id === restoreId);
+    if (match) {
+      pendingRestoreOrgIdRef.current = null;
+      setSelectedOrg(match);
+    }
+  }, [orgs]);
 
   const showingSearch = Boolean(search);
   const showingOrg = Boolean(selectedOrg) && !showingSearch;
@@ -346,9 +513,11 @@ export function GovCircularsView({
           className="mt-5 flex flex-col gap-2 sm:flex-row"
           onSubmit={(e) => {
             e.preventDefault();
-            setSelectedJob(null);
+            const trimmed = searchInput.trim();
+            clearSelectedJob();
             setSelectedOrg(null);
-            setSearch(searchInput.trim());
+            setSearch(trimmed);
+            pushGovHistory({ orgId: null, search: trimmed, jobId: null });
           }}
         >
           <label className="relative min-w-0 flex-1">
@@ -369,12 +538,7 @@ export function GovCircularsView({
           {(search || selectedOrg) && (
             <button
               type="button"
-              onClick={() => {
-                setSearchInput('');
-                setSearch('');
-                setSelectedOrg(null);
-                setSelectedJob(null);
-              }}
+              onClick={goBackToOrganizations}
               className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
             >
               All organizations
@@ -394,11 +558,11 @@ export function GovCircularsView({
           <div className="space-y-4 xl:col-span-5">
             <button
               type="button"
-              onClick={() => setSelectedJob(null)}
+              onClick={goBackFromJob}
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-teal-800 hover:underline"
             >
               <ArrowLeft className="h-4 w-4" />
-              Back to posts
+              {selectedOrg || search ? 'Back to posts' : 'Back to organizations'}
             </button>
             <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
               <div className="flex items-start gap-3">
@@ -515,6 +679,14 @@ export function GovCircularsView({
         <p className="text-sm text-slate-500">Loading running government jobs...</p>
       ) : showingSearch || showingOrg ? (
         <section className="space-y-3">
+          <button
+            type="button"
+            onClick={goBackToOrganizations}
+            className="inline-flex items-center gap-1.5 text-sm font-semibold text-teal-800 hover:underline"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to organizations
+          </button>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-bold text-slate-900">
               {showingSearch ? `Search results for “${search}”` : selectedOrg?.name}
@@ -628,8 +800,11 @@ export function GovCircularsView({
                   key={org.id}
                   type="button"
                   onClick={() => {
-                    setSelectedJob(null);
+                    clearSelectedJob();
+                    setSearchInput('');
+                    setSearch('');
                     setSelectedOrg(org);
+                    pushGovHistory({ orgId: org.id, search: '', jobId: null });
                   }}
                   className="rounded-2xl border border-slate-200/80 bg-white p-5 text-center shadow-sm transition hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-lg"
                 >

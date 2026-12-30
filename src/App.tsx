@@ -921,11 +921,45 @@ export default function App() {
   }, []);
   const urgentCount = useMemo(() => collectUrgentAlerts(jobs).length, [jobs, urgentTick]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.history.state?.jvTab) {
+      window.history.replaceState(
+        { ...(window.history.state || {}), jvTab: activeTab, jvLedgerFilter: ledgerFilter },
+        ''
+      );
+    }
+    const onPopState = (event: PopStateEvent) => {
+      const stateTab = event.state?.jvTab as WorkspaceTab | undefined;
+      if (stateTab && ['home', 'govjobs', 'ledger', 'extract', 'profile', 'extension'].includes(stateTab)) {
+        setActiveTab(stateTab);
+        if (stateTab === 'ledger' && event.state?.jvLedgerFilter) {
+          setLedgerFilter(event.state.jvLedgerFilter as LedgerFilterKey);
+        }
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+    // Intentionally attach once on mount; read latest tab via popstate state
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleNavigate = (tab: WorkspaceTab, nextFilter?: LedgerFilterKey) => {
+    const effectiveFilter = tab === 'ledger' && nextFilter ? nextFilter : ledgerFilter;
     if (tab === 'ledger' && nextFilter) {
       setLedgerFilter(nextFilter);
     }
     setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      const currentTab = window.history.state?.jvTab;
+      const currentFilter = window.history.state?.jvLedgerFilter;
+      if (currentTab !== tab || (tab === 'ledger' && nextFilter && currentFilter !== nextFilter)) {
+        window.history.pushState(
+          { jvTab: tab, jvLedgerFilter: effectiveFilter },
+          ''
+        );
+      }
+    }
   };
 
   if (isCheckingAuth) {
