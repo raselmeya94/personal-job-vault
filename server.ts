@@ -480,14 +480,24 @@ function sendApiError(res: Response, err: any, fallbackMessage: string) {
   } else if (/timeout|timed out|etimedout|deadline|aborted|econnreset|fetch failed|enotfound|econnrefused/.test(low)) {
     [status, code, title] = [504, 'TIMEOUT', 'Request timed out'];
     error = 'The connection timed out before the task finished. Check your internet and try again.';
-  } else if (raw) {
-    const safeDetail = raw
+  } else if (raw || typeof err?.body === 'string') {
+    let bodyMsg = '';
+    if (typeof err?.body === 'string') {
+      try {
+        const parsed = JSON.parse(err.body);
+        const item = Array.isArray(parsed) ? parsed[0] : parsed;
+        bodyMsg = String(item?.error?.message || item?.message || '');
+      } catch {
+        bodyMsg = err.body;
+      }
+    }
+    const safeDetail = (bodyMsg || raw)
       .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[redacted]')
       .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[redacted]')
       .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 160);
+      .slice(0, 180);
     if (safeDetail) {
       error = `${fallbackMessage} (${safeDetail})`;
     }
@@ -1066,11 +1076,12 @@ async function runAi(
         console.log(`[ai] ${label} ${model} done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
         break;
       } catch (modelErr: any) {
-        console.warn(`[ai] ${label} ${model} failed after ${((Date.now() - startedAt) / 1000).toFixed(1)}s: ${modelErr?.status || ''} ${String(modelErr?.message || '').slice(0, 160)}`);
+        const errDetail = `${String(modelErr?.message || '')} ${typeof modelErr?.body === 'string' ? modelErr.body : ''}`;
+        console.warn(`[ai] ${label} ${model} failed after ${((Date.now() - startedAt) / 1000).toFixed(1)}s: ${modelErr?.status || ''} ${errDetail.replace(/\s+/g, ' ').slice(0, 220)}`);
         const status = Number(modelErr?.status) || 0;
         const retryable =
           [429, 500, 502, 503, 404].includes(status) ||
-          /quota|rate limit|resource_exhausted|overloaded|not found|does not exist|internal/.test(String(modelErr?.message || '').toLowerCase());
+          /quota|rate.?limit|resource_exhausted|overloaded|not found|does not exist|internal/.test(errDetail.toLowerCase());
         if (!retryable || model === models[models.length - 1]) throw modelErr;
       }
     }
