@@ -58,6 +58,7 @@ import {
 } from '../lib/paymentMethods';
 import { notify } from '../lib/notify';
 import { PaymentCountdown } from './PaymentCountdown';
+import { ClosingCountdown } from './ClosingCountdown';
 
 export type LedgerFilterKey = 'all' | 'studying' | 'needs_setup' | 'pending' | 'ready' | 'done';
 
@@ -493,7 +494,11 @@ export function ApplicationsLedger({
                 {alert.payment ? (
                   <PaymentCountdown info={alert.payment} />
                 ) : (
-                  <span className="text-xs font-medium text-amber-800">{alert.message}</span>
+                  <ClosingCountdown
+                    endDate={alert.endDate}
+                    fallbackMessage={alert.message}
+                    severity={alert.severity}
+                  />
                 )}
                 <button
                   type="button"

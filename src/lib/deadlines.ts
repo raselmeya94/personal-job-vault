@@ -501,6 +501,7 @@ export interface UrgentAlertItem {
   severity: 'critical' | 'warning';
   message: string;
   payment?: PaymentWindowInfo;
+  endDate?: string;
 }
 
 export function collectUrgentAlerts(jobs: JobRecord[], nowMs = Date.now()): UrgentAlertItem[] {
@@ -519,6 +520,7 @@ export function collectUrgentAlerts(jobs: JobRecord[], nowMs = Date.now()): Urge
           ? `${payWin.label} — if you paid, add the Password / Key`
           : `${payWin.label} (72h rule)`,
         payment: payWin,
+        endDate: job.endDate,
       });
       continue;
     }
@@ -538,6 +540,7 @@ export function collectUrgentAlerts(jobs: JobRecord[], nowMs = Date.now()): Urge
             : deadline.daysLeft === 0
               ? 'Application closes today'
               : `Application closes in ${deadline.daysLeft}d (${job.endDate})`,
+          endDate: job.endDate,
         });
       }
     }

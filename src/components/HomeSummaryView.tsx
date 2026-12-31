@@ -18,6 +18,7 @@ import type { AutofillProfile, JobRecord, SheetMetadata } from '../types';
 import type { LedgerFilterKey } from './ApplicationsLedger';
 import type { WorkspaceTab } from './AppHeader';
 import { PaymentCountdown } from './PaymentCountdown';
+import { ClosingCountdown } from './ClosingCountdown';
 import {
   collectUrgentAlerts,
   formatScheduleDisplay,
@@ -348,10 +349,11 @@ export function HomeSummaryView({
                     {item.payment ? (
                       <PaymentCountdown info={item.payment} />
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800">
-                        <Clock className="h-3.5 w-3.5" />
-                        {item.message}
-                      </span>
+                      <ClosingCountdown
+                        endDate={item.endDate}
+                        fallbackMessage={item.message}
+                        severity={item.severity}
+                      />
                     )}
                   </button>
                 </li>
